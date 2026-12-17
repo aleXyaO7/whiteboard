@@ -1,3 +1,8 @@
+import katex from "/vendor/katex.mjs";
+import MarkdownIt from "/vendor/markdown-it.mjs";
+import { createRenderer } from "/render.js";
+
+const renderMarkdown = createRenderer({ MarkdownIt, katex });
 const $ = (id) => document.getElementById(id);
 const el = {
   banner: $("banner"), provider: $("provider"),
@@ -431,10 +436,18 @@ function addMessage(role, text = "") {
 async function sendMessage(text) {
   state.history.push({ role: "user", content: text });
   addMessage("user", text);
-  const bubble = addMessage("assistant");
+  const bubble = addMessage("assistant md");
   state.streaming = true;
   setChatEnabled();
   let answer = "";
+  // Re-render the whole reply at most once per frame; renderMarkdown escapes raw HTML.
+  let frame = 0;
+  const paint = () => {
+    frame = 0;
+    bubble.innerHTML = renderMarkdown(answer);
+    el.messages.scrollTop = el.messages.scrollHeight;
+  };
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(paint); };
   try {
     const r = await fetch("/api/chat", {
       method: "POST",
@@ -465,7 +478,7 @@ async function sendMessage(text) {
         buf = buf.slice(nl + 1);
         if (!line) continue;
         const evt = JSON.parse(line);
-        if (evt.t === "delta") { answer += evt.text; bubble.textContent = answer; }
+        if (evt.t === "delta") { answer += evt.text; schedule(); }
         else if (evt.t === "error") throw new Error(evt.message);
         el.messages.scrollTop = el.messages.scrollHeight;
       }
@@ -478,6 +491,7 @@ async function sendMessage(text) {
     if (!answer) bubble.remove();
     err.scrollIntoView();
   } finally {
+    if (frame) { cancelAnimationFrame(frame); paint(); }
     state.streaming = false;
     setChatEnabled();
     el.input.focus();

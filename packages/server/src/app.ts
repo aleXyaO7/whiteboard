@@ -2,7 +2,8 @@ import { createReadStream } from "node:fs";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -39,7 +40,45 @@ const STATIC: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/render.js": ["render.js", "text/javascript; charset=utf-8"],
 };
+
+// Browser builds of the rendering libraries, served from node_modules so the page needs no CDN.
+// Only these files, plus KaTeX fonts by exact name pattern, are reachable.
+// Resolved on first use, not at import, so a missing package (no `npm install` after a pull)
+// only breaks math rendering instead of stopping the whole server.
+const require = createRequire(import.meta.url);
+let vendorTable: { files: Record<string, [file: string, type: string]>; fonts: string } | null = null;
+
+function vendorDirs() {
+  if (vendorTable) return vendorTable;
+  try {
+    const katex = dirname(require.resolve("katex"));
+    const markdownIt = dirname(require.resolve("markdown-it"));
+    vendorTable = {
+      files: {
+        "/vendor/katex.mjs": [join(katex, "katex.mjs"), "text/javascript; charset=utf-8"],
+        "/vendor/katex.min.css": [join(katex, "katex.min.css"), "text/css; charset=utf-8"],
+        "/vendor/markdown-it.mjs": [join(markdownIt, "browser", "markdown-it.esm.min.mjs"), "text/javascript; charset=utf-8"],
+      },
+      fonts: join(katex, "fonts"),
+    };
+    return vendorTable;
+  } catch {
+    return null;
+  }
+}
+
+const FONT = /^\/vendor\/fonts\/(KaTeX_[A-Za-z0-9_-]+\.(woff2|woff|ttf))$/;
+
+function vendorFile(path: string): [file: string, type: string] | null {
+  if (!path.startsWith("/vendor/")) return null;
+  const dirs = vendorDirs();
+  if (!dirs) return null;
+  if (Object.hasOwn(dirs.files, path)) return dirs.files[path]!;
+  const m = FONT.exec(path);
+  return m ? [join(dirs.fonts, m[1]!), `font/${m[2]}`] : null;
+}
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -118,6 +157,23 @@ export function createApp(opts: AppOptions = {}): Server {
       const [file, type] = STATIC[path]!;
       res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
       createReadStream(join(publicDir, file)).on("error", () => res.destroy()).pipe(res);
+      return;
+    }
+
+    const vendor = req.method === "GET" ? vendorFile(path) : null;
+    if (vendor) {
+      const [file, type] = vendor;
+      const st = await stat(file).catch(() => null);
+      if (!st) throw new HttpError(404, "Not found");
+      // URLs carry no version, so revalidate: a library update must not meet a stale copy.
+      const etag = `"${st.size}-${st.mtimeMs}"`;
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { etag, "cache-control": "no-cache" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": type, "cache-control": "no-cache", etag });
+      createReadStream(file).on("error", () => res.destroy()).pipe(res);
       return;
     }
 
@@ -242,7 +298,10 @@ export function createApp(opts: AppOptions = {}): Server {
         : undefined;
     const ctx = course && sources.length ? await buildContext(sources, last.content, { activeId: course.activeMaterial, fallbackRefs, routedRefs }) : null;
 
-    let system = "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n";
+    let system =
+      "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n" +
+      "Format replies in Markdown. Write all math in LaTeX: $...$ inline, $$...$$ on its own line for displayed equations. " +
+      "Show working step by step, one displayed equation per step. Never put math in code blocks.\n";
     if (course && ctx) {
       const toc = sources
         .map(({ label, source }) => {
