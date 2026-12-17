@@ -153,3 +153,14 @@ test("a $ inside link text does not stop math later in the paragraph", () => {
 test("multi-line $$ block with a blank line inside a list item stays one equation", () => {
   assert.equal(count(render("- $$\n  a\n\n  b\n  $$"), DISPLAY), 1);
 });
+
+test("links: false renders link text without an anchor", () => {
+  const r = createRenderer({ MarkdownIt, katex, links: false } as any);
+  const html = r("See [the docs](https://evil.example) and https://evil.example/x");
+  assert.doesNotMatch(html, /<a /);
+  assert.match(html, /the docs/);
+});
+
+test("links stay on by default", () => {
+  assert.match(render("[a](https://example.com)"), /<a href="https:\/\/example.com">/);
+});

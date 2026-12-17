@@ -26,6 +26,16 @@
           <p class="hint" id="emptyHint">Use Select course</p>
         </div>
         <iframe id="pdf" class="pdf" title="Course material" hidden></iframe>
+        <section class="lecture" id="lecture" aria-labelledby="lecTitle" hidden>
+          <header class="lecture-head">
+            <div>
+              <h2 id="lecTitle"></h2>
+              <p class="lecture-src" id="lecSource"></p>
+            </div>
+            <button class="btn" id="lecBack" type="button">Back to PDF</button>
+          </header>
+          <ol class="segments" id="segments"></ol>
+        </section>
         <div class="busy" id="busy" hidden>Splitting chapters…</div>
       </div>
       </div>

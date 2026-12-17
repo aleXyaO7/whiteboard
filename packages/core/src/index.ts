@@ -7,3 +7,5 @@ export * from "./ingest/ingest.js";
 export * from "./ingest/context.js";
 export * from "./library.js";
 export * from "./ingest/route.js";
+export * from "./lecture/plan.js";
+export * from "./lecture/store.js";
