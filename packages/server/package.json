@@ -8,5 +8,9 @@
     "test": "tsc -p tsconfig.test.json && node -e \"require('fs').copyFileSync('test/fake-llm.mjs','dist-test/test/fake-llm.mjs')\" && node --test \"dist-test/test/*.test.js\"",
     "start": "node dist/main.js"
   },
-  "dependencies": { "@whiteboard/core": "0.0.1" }
+  "dependencies": {
+    "@whiteboard/core": "0.0.1",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.1.0"
+  }
 }
