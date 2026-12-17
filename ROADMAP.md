@@ -57,4 +57,4 @@ Not there yet: the chat is reactive Q&A. There is no lecture, the board only sho
 
 ## Workflow
 
-One short-lived branch per issue (for example `feat/latex-rendering`), opened as a pull request into `main`. No direct pushes to `main`.
+Each contributor works on one long-lived branch (for example `richard-dev`) and opens pull requests from it into `main`. No direct pushes to `main`. After a pull request merges, merge `main` back into the branch (`git fetch origin; git merge origin/main`) before starting new work.

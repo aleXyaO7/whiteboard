@@ -87,4 +87,4 @@ npm run build
 npm run typecheck
 ```
 
-One branch per issue, opened as a pull request into `main`.
+Work on your own long-lived branch and open pull requests into `main`; see [ROADMAP.md](ROADMAP.md#workflow).
