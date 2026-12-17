@@ -9,11 +9,16 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   buildContext,
+  capAtPage,
   createProvider,
+  generatePlan,
   defaultDataDir,
   hasExplicitRef,
   Library,
+  LectureError,
+  LectureStore,
   LibraryError,
+  PlanError,
   routeChapters,
   type ContextSource,
   type CourseMeta,
@@ -35,6 +40,8 @@ const MAX_UPLOAD = 300 * 1024 * 1024;
 const MAX_JSON = 1024 * 1024;
 const MAX_HISTORY = 20;
 const REF = /^[\w.-]+:\d+$/;
+/** Chapter text sent to the model when planning a lecture. */
+const MAX_PLAN_CHARS = 120_000;
 
 const STATIC: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -202,6 +209,7 @@ export function createApp(opts: AppOptions = {}): Server {
         await library.setActiveCourse(id);
         return sendJson(res, 200, await overview());
       }
+      if (a && b === "lectures") return lectures(req, res, a, c, d);
       if (a && b === "materials") {
         if (req.method === "POST" && !c) return upload(req, res, a);
         if (req.method === "POST" && c && d === "select") {
@@ -210,6 +218,64 @@ export function createApp(opts: AppOptions = {}): Server {
         }
         if (req.method === "GET" && c && d === "pdf") return servePdf(res, a, c);
       }
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  /** /api/courses/:course/lectures[/:id]: create (POST), list, get, and move to a segment (PATCH). */
+  async function lectures(req: IncomingMessage, res: ServerResponse, courseId: string, id?: string, extra?: string): Promise<void> {
+    if (extra) throw new HttpError(404, "Not found");
+    const course = await library.get(courseId);
+    if (!course) throw new HttpError(404, "No such course");
+    const store = new LectureStore(library.courseDir(course.id));
+
+    if (!id && req.method === "GET") return sendJson(res, 200, { lectures: await store.list() });
+    if (!id && req.method === "POST") {
+      const ref = (await readJson(req)).ref;
+      if (typeof ref !== "string" || !REF.test(ref)) throw new HttpError(400, "Send a chapter ref like <textbook>:<chapter>");
+      const [materialId, chapterNum] = ref.split(":") as [string, string];
+      const material = course.materials.find((m) => m.id === materialId);
+      const source = material ? await library.source(course.id, material.id) : null;
+      const chapter = source?.index.chapters.find((ch) => ch.id === Number(chapterNum));
+      if (!material || !source || !chapter) throw new HttpError(404, "No such chapter");
+
+      let provider: LLMProvider;
+      try {
+        provider = await resolveProvider();
+      } catch (e) {
+        throw new HttpError(503, (e as Error).message);
+      }
+      const ac = new AbortController();
+      res.on("close", () => ac.abort());
+      const { text } = capAtPage(await source.text(chapter.id), MAX_PLAN_CHARS);
+      let draft;
+      try {
+        draft = await generatePlan(
+          provider,
+          { chapterTitle: chapter.title, startPage: chapter.startPage, endPage: chapter.endPage, material: text },
+          { signal: ac.signal },
+        );
+      } catch (e) {
+        if (ac.signal.aborted) return void res.end(); // the student left; nothing was saved
+        if (e instanceof PlanError) throw new HttpError(502, `The model's lecture plan was not usable: ${e.message}`);
+        throw new HttpError(502, `The model could not plan the lecture: ${(e as Error).message}`);
+      }
+      const lecture = await store.create(
+        course.id,
+        { ref, material: material.file, chapterTitle: chapter.title, startPage: chapter.startPage, endPage: chapter.endPage },
+        draft,
+      );
+      return sendJson(res, 201, { lecture });
+    }
+    if (id && req.method === "GET") {
+      const lecture = await store.get(id);
+      if (!lecture) throw new HttpError(404, "No such lecture");
+      return sendJson(res, 200, { lecture });
+    }
+    if (id && req.method === "PATCH") {
+      const current = (await readJson(req)).current;
+      if (typeof current !== "string") throw new HttpError(400, "Send the segment id as current");
+      return sendJson(res, 200, { lecture: await store.setCurrent(id, current) });
     }
     throw new HttpError(404, "Not found");
   }
@@ -353,7 +419,7 @@ export function createApp(opts: AppOptions = {}): Server {
 
   const server: Server = createServer((req, res) => {
     handle(req, res, server).catch((e) => {
-      const known = e instanceof HttpError || e instanceof LibraryError;
+      const known = e instanceof HttpError || e instanceof LibraryError || e instanceof LectureError;
       if (!known) console.error(e);
       if (res.headersSent) return void res.end();
       sendJson(res, known ? (e as HttpError).status : 500, { error: known ? (e as Error).message : "Internal error" });

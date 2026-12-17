@@ -133,13 +133,15 @@ function mathBlock(state, startLine, endLine, silent) {
 }
 
 /**
- * @param {{ MarkdownIt: any, katex: any }} libs
+ * @param {{ MarkdownIt: any, katex: any, links?: boolean }} libs `links: false` renders link text
+ *   without an anchor, for text shown inside buttons or anywhere a click must not navigate away.
  * @returns {(text: string) => string} HTML. Raw HTML and images in the text are not rendered.
  */
-export function createRenderer({ MarkdownIt, katex }) {
+export function createRenderer({ MarkdownIt, katex, links = true }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
   // Images would make the browser fetch any URL the model writes.
   md.disable("image");
+  if (!links) md.disable(["link", "autolink"]);
   // Before "escape", so "\(" is not eaten as an escaped "(", and before emphasis, so "a_1" stays math.
   md.inline.ruler.before("escape", "math", mathInline);
   md.block.ruler.before("paragraph", "math_block", mathBlock, { alt: ["paragraph", "reference", "blockquote", "list"] });

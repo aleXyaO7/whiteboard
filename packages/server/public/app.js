@@ -3,18 +3,21 @@ import MarkdownIt from "/vendor/markdown-it.mjs";
 import { createRenderer } from "/render.js";
 
 const renderMarkdown = createRenderer({ MarkdownIt, katex });
+// Lecture segments are buttons: model-written links inside them would navigate the app away.
+const renderPlain = createRenderer({ MarkdownIt, katex, links: false });
 const $ = (id) => document.getElementById(id);
 const el = {
   banner: $("banner"), provider: $("provider"),
   layout: $("layout"), splitTree: $("splitTree"), splitChat: $("splitChat"), courseBtn: $("courseBtn"), outline: $("outline"), outlineBtn: $("outlineBtn"), matSelect: $("materialSelect"), name: $("courseName"),
   surface: $("surface"), empty: $("empty"), emptyTitle: $("emptyTitle"), emptyHint: $("emptyHint"),
   pdf: $("pdf"), busy: $("busy"),
+  lecture: $("lecture"), lecTitle: $("lecTitle"), lecSource: $("lecSource"), lecBack: $("lecBack"), segments: $("segments"),
   messages: $("messages"), form: $("form"), input: $("input"), send: $("send"),
   dlg: $("dlg"), dlgClose: $("dlgClose"), courseList: $("courseList"), matList: $("matList"), matHead: $("matHead"),
   newCourse: $("newCourse"), newName: $("newCourseName"), file: $("fileInput"), addBtn: $("addBtn"), dlgMsg: $("dlgMsg"),
 };
 
-const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null };
+const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null, lectures: [], lecture: null, planning: false, busy: [] };
 
 const activeCourse = () => state.courses.find((c) => c.id === state.activeId) ?? null;
 const activeMaterial = () => {
@@ -31,6 +34,22 @@ async function api(path, { method = "GET", json, body, headers } = {}) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
+}
+
+/* The board's busy overlay can serve several jobs at once (an upload and a lecture plan). */
+const BUSY_DEFAULT = el.busy.textContent;
+function showBusy(text = BUSY_DEFAULT) {
+  const job = { text };
+  state.busy.push(job);
+  el.busy.textContent = text;
+  el.busy.hidden = false;
+  return job;
+}
+function hideBusy(job) {
+  state.busy = state.busy.filter((j) => j !== job);
+  const last = state.busy.at(-1);
+  el.busy.hidden = !last;
+  el.busy.textContent = last?.text ?? BUSY_DEFAULT;
 }
 
 function setChatEnabled() {
@@ -140,9 +159,11 @@ addEventListener("resize", applyWidths);
 
 /* ---------- rendering ---------- */
 
-/** Chapters of one textbook, grouped under their part headings. */
-function chapterNodes(outline) {
+/** Chapters of one textbook, grouped under their part headings. Each has a button that plans a lecture on it. */
+function chapterNodes(outline, materialId) {
   const nodes = [];
+  // Front and back matter (no chapter number) gets no Lecture button, unless nothing in the book is numbered.
+  const numbered = outline.some((c) => c.number !== undefined);
   let part, list;
   for (const c of outline) {
     if (!list || c.part !== part) {
@@ -162,6 +183,12 @@ function chapterNodes(outline) {
     const pg = Object.assign(document.createElement("span"), { className: "pg", textContent: `p${c.startPage}` });
     pg.title = `Pages ${c.startPage}-${c.endPage}`;
     li.append(num, t, pg);
+    if (c.number !== undefined || !numbered) {
+      const lec = Object.assign(document.createElement("button"), { type: "button", className: "lec-btn", textContent: "Lecture" });
+      lec.setAttribute("aria-label", `Lecture: ${c.title}`);
+      lec.addEventListener("click", () => startLecture(materialId, c.id));
+      li.append(lec);
+    }
     list.append(li);
   }
   return nodes;
@@ -210,12 +237,32 @@ function renderTree(c, m) {
     li.append(b);
     if (open) {
       const kids = Object.assign(document.createElement("div"), { className: "tree-chapters" });
-      kids.append(...chapterNodes(x.outline ?? []));
+      kids.append(...chapterNodes(x.outline ?? [], x.id));
       li.append(kids);
     }
     books.append(li);
   }
-  el.outline.replaceChildren(head, books);
+  el.outline.replaceChildren(head, books, ...lectureNodes());
+}
+
+/** Saved lectures of the open course, newest first. */
+function lectureNodes() {
+  if (!state.lectures.length) return [];
+  const h = Object.assign(document.createElement("h4"), { textContent: "Lectures" });
+  const list = Object.assign(document.createElement("ul"), { className: "tree-lectures" });
+  for (const l of state.lectures) {
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "tree-lecture" });
+    const t = Object.assign(document.createElement("span"), { className: "t", textContent: l.title });
+    const pg = Object.assign(document.createElement("span"), { className: "pg", textContent: `p${l.source.startPage}` });
+    b.title = `${l.source.chapterTitle} · ${l.source.material}`;
+    b.setAttribute("aria-current", String(l.id === state.lecture?.id));
+    b.addEventListener("click", () => openLecture(l.id));
+    b.append(t, pg);
+    const li = document.createElement("li");
+    li.append(b);
+    list.append(li);
+  }
+  return [h, list];
 }
 
 el.outlineBtn.addEventListener("click", () => {
@@ -242,6 +289,16 @@ function renderBoard() {
   el.matSelect.hidden = (c?.materials.length ?? 0) < 2;
   el.name.textContent = m ? `${m.pages} pages · ${m.chapters} sections` : "";
 
+  // An open lecture covers the board; the PDF stays loaded underneath for "Back to PDF".
+  const lec = c && state.lecture?.courseId === c.id ? state.lecture : null;
+  el.lecture.hidden = !lec;
+  if (lec) {
+    el.empty.hidden = true;
+    el.pdf.hidden = true;
+    renderLecture(lec);
+    return;
+  }
+
   const key = m?.hasPdf ? `${c.id}/${m.id}` : null;
   if (key) {
     el.empty.hidden = true;
@@ -266,6 +323,40 @@ function renderBoard() {
     el.emptyTitle.textContent = m.file;
     el.emptyHint.textContent = "Original PDF not stored. Chat still uses its text. Add it again to view it here.";
   }
+}
+
+/** The plan as a numbered list of segments; the current one is highlighted and a click moves to another. */
+function renderLecture(lec) {
+  el.lecTitle.textContent = lec.title;
+  const s = lec.source;
+  el.lecSource.textContent = `${s.chapterTitle} · ${s.material} · p${s.startPage}-${s.endPage}`;
+  el.segments.replaceChildren(
+    ...lec.segments.map((seg, i) => {
+      const li = document.createElement("li");
+      const b = Object.assign(document.createElement("button"), { type: "button", className: "segment" });
+      b.setAttribute("aria-current", String(seg.id === lec.current));
+      b.dataset.id = seg.id;
+      const num = Object.assign(document.createElement("span"), { className: "seg-num", textContent: String(i + 1) });
+      const body = Object.assign(document.createElement("div"), { className: "seg-body" });
+      const head = Object.assign(document.createElement("div"), { className: "seg-head" });
+      const title = Object.assign(document.createElement("strong"), { textContent: seg.title });
+      const pages = seg.pages.start === seg.pages.end ? `p${seg.pages.start}` : `p${seg.pages.start}-${seg.pages.end}`;
+      head.append(title, Object.assign(document.createElement("span"), { className: "pg", textContent: pages }));
+      // renderMarkdown escapes raw HTML, so model text is safe in innerHTML.
+      const goal = Object.assign(document.createElement("div"), { className: "seg-goal md" });
+      goal.innerHTML = renderPlain(seg.goal);
+      body.append(head, goal);
+      if (seg.board.length) {
+        const board = Object.assign(document.createElement("div"), { className: "seg-board md" });
+        board.innerHTML = renderPlain(seg.board.map((x) => `- ${x.replace(/\n/g, " ")}`).join("\n"));
+        body.append(board);
+      }
+      b.append(num, body);
+      b.addEventListener("click", () => moveToSegment(seg.id));
+      li.append(b);
+      return li;
+    }),
+  );
 }
 
 function item(text, sub, current, onClick) {
@@ -324,7 +415,86 @@ async function refresh() {
   state.courses = courses;
   state.activeId = active;
   render();
+  await loadLectures();
 }
+
+/* ---------- lectures ---------- */
+
+const lecturesUrl = (courseId) => `/api/courses/${encodeURIComponent(courseId)}/lectures`;
+
+/** Loads the open course's saved lectures into the file tree. */
+async function loadLectures() {
+  const id = state.activeId;
+  if (!id) {
+    state.lectures = [];
+    return render();
+  }
+  try {
+    const { lectures } = await api(lecturesUrl(id));
+    if (state.activeId !== id) return; // the course changed while loading
+    state.lectures = lectures;
+  } catch (e) {
+    state.lectures = [];
+    showBanner(`Could not load lectures: ${e.message}`);
+  }
+  render();
+}
+
+async function startLecture(materialId, chapterId) {
+  const c = activeCourse();
+  if (!c || !state.ready) return showBanner(state.ready ? "Select a course first." : "No LLM provider is configured.");
+  if (state.planning) return; // one plan at a time: each is a long model call
+  state.planning = true;
+  const job = showBusy("Planning lecture…");
+  try {
+    const { lecture } = await api(lecturesUrl(c.id), { method: "POST", json: { ref: `${materialId}:${chapterId}` } });
+    showBanner("");
+    // Open it only if the student is still in that course; it is saved either way.
+    if (state.activeId === c.id) {
+      state.lecture = lecture;
+      await loadLectures();
+    }
+  } catch (e) {
+    showBanner(`Could not plan the lecture: ${e.message}`);
+  } finally {
+    state.planning = false;
+    hideBusy(job);
+  }
+}
+
+async function openLecture(id) {
+  const c = activeCourse();
+  if (!c) return;
+  try {
+    const { lecture } = await api(`${lecturesUrl(c.id)}/${encodeURIComponent(id)}`);
+    state.lecture = lecture;
+    render();
+  } catch (e) {
+    showBanner(`Could not open the lecture: ${e.message}`);
+  }
+}
+
+async function moveToSegment(segmentId) {
+  const lec = state.lecture;
+  if (!lec || lec.current === segmentId) return;
+  try {
+    const { lecture } = await api(`${lecturesUrl(lec.courseId)}/${encodeURIComponent(lec.id)}`, {
+      method: "PATCH",
+      json: { current: segmentId },
+    });
+    if (state.lecture?.id === lecture.id) state.lecture = lecture;
+    render();
+    // render() rebuilt the list, so put keyboard focus back on the segment just chosen.
+    el.segments.querySelector(`[data-id="${CSS.escape(segmentId)}"]`)?.focus();
+  } catch (e) {
+    showBanner(`Could not move to that segment: ${e.message}`);
+  }
+}
+
+el.lecBack.addEventListener("click", () => {
+  state.lecture = null;
+  render();
+});
 
 function resetChatContext() {
   state.contextRefs = [];
@@ -335,9 +505,11 @@ async function selectCourse(id) {
     const { courses, active } = await api("/api/courses/select", { method: "POST", json: { id } });
     state.courses = courses;
     state.activeId = active;
+    state.lectures = [];
     resetChatContext();
     setDlgMsg("");
     render();
+    await loadLectures();
   } catch (e) {
     setDlgMsg(e.message, true);
   }
@@ -349,6 +521,7 @@ async function selectMaterial(id) {
   try {
     const { course } = await api(`/api/courses/${encodeURIComponent(c.id)}/materials/${encodeURIComponent(id)}/select`, { method: "POST" });
     state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
+    state.lecture = null; // show the chosen textbook, not the open lecture
     resetChatContext();
     render();
   } catch (e) {
@@ -381,7 +554,7 @@ async function upload(file) {
     showBanner("Only PDF files can be uploaded.");
     return setDlgMsg("Only PDF files can be uploaded.", true);
   }
-  el.busy.hidden = false;
+  const job = showBusy();
   setDlgMsg(`Splitting ${file.name} into chapters…`);
   try {
     const { course } = await api(`/api/courses/${encodeURIComponent(c.id)}/materials`, {
@@ -390,6 +563,7 @@ async function upload(file) {
       body: file,
     });
     state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
+    state.lecture = null; // show the new textbook
     resetChatContext();
     render();
     setDlgMsg(`Added ${file.name}.`);
@@ -398,7 +572,7 @@ async function upload(file) {
     setDlgMsg(`Upload failed: ${e.message}`, true);
     showBanner(`Upload failed: ${e.message}`);
   } finally {
-    el.busy.hidden = true;
+    hideBusy(job);
     el.file.value = "";
   }
 }
