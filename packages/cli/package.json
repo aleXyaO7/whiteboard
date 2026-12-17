@@ -1,0 +1,11 @@
+{
+  "name": "@whiteboard/cli",
+  "version": "0.0.1",
+  "type": "module",
+  "bin": { "whiteboard": "dist/index.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": { "@whiteboard/core": "0.0.1" }
+}

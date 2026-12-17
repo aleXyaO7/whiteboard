@@ -1,0 +1,304 @@
+import { createReadStream } from "node:fs";
+import { mkdir, open, rm, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import {
+  buildContext,
+  createProvider,
+  defaultDataDir,
+  hasExplicitRef,
+  Library,
+  LibraryError,
+  routeChapters,
+  type ContextSource,
+  type CourseMeta,
+  type Env,
+  type LLMProvider,
+  type Message,
+} from "@whiteboard/core";
+
+export interface AppOptions {
+  /** Environment used to resolve the LLM provider. Defaults to process.env. */
+  env?: Env;
+  /** Where courses live. Defaults to <repo>/sources (or $WHITEBOARD_DIR). */
+  dataDir?: string;
+  /** Directory with index.html, app.js, style.css. Defaults to ../public next to dist/. */
+  publicDir?: string;
+}
+
+const MAX_UPLOAD = 300 * 1024 * 1024;
+const MAX_JSON = 1024 * 1024;
+const MAX_HISTORY = 20;
+const REF = /^[\w.-]+:\d+$/;
+
+const STATIC: Record<string, [file: string, type: string]> = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) {
+    size += c.length;
+    if (size > MAX_JSON) throw new HttpError(413, "Request too large");
+    chunks.push(c);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "Invalid JSON");
+  }
+}
+
+export function createApp(opts: AppOptions = {}): Server {
+  const env = opts.env ?? process.env;
+  const dataDir = opts.dataDir ?? defaultDataDir(env);
+  const tmpDir = join(dataDir, "tmp");
+  const publicDir = opts.publicDir ?? fileURLToPath(new URL("../public/", import.meta.url));
+  const library = new Library(dataDir);
+
+  const resolveProvider = (): Promise<LLMProvider> => createProvider({ env });
+
+  async function courseView(c: CourseMeta) {
+    const materials = await Promise.all(
+      c.materials.map(async (m) => {
+        const src = await library.source(c.id, m.id).catch(() => null);
+        return {
+          id: m.id,
+          file: m.file,
+          pages: src?.index.pages ?? 0,
+          chapters: src?.index.chapters.length ?? 0,
+          outline: (src?.index.chapters ?? []).map(({ id, number, title, startPage, endPage, part }) => ({
+            id, number, title, startPage, endPage, part,
+          })),
+          hasPdf: await library.hasPdf(c.id, m.id),
+        };
+      }),
+    );
+    return { id: c.id, name: c.name, activeMaterial: c.activeMaterial ?? materials[0]?.id ?? null, materials };
+  }
+
+  async function overview() {
+    const courses = await library.list();
+    // With nothing chosen yet, open the newest course instead of showing an empty board.
+    const active = (await library.activeCourseId()) ?? courses[0]?.id ?? null;
+    return { courses: await Promise.all(courses.map(courseView)), active };
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse, server: Server): Promise<void> {
+    const port = (server.address() as { port: number }).port;
+    const host = req.headers.host ?? "";
+    // Blocks DNS rebinding: only loopback names on our own port.
+    if (!new RegExp(`^(localhost|127\\.0\\.0\\.1):${port}$`).test(host)) throw new HttpError(403, "Bad host");
+    const origin = req.headers.origin;
+    // Blocks cross-site POSTs from other web pages. Non-browser clients send no Origin.
+    if (req.method !== "GET" && origin !== undefined && origin !== `http://${host}`) {
+      throw new HttpError(403, "Cross-origin request refused");
+    }
+    const path = new URL(req.url ?? "/", `http://${host}`).pathname;
+
+    if (req.method === "GET" && STATIC[path]) {
+      const [file, type] = STATIC[path]!;
+      res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+      createReadStream(join(publicDir, file)).on("error", () => res.destroy()).pipe(res);
+      return;
+    }
+
+    if (req.method === "GET" && path === "/api/status") {
+      try {
+        return sendJson(res, 200, { ok: true, provider: (await resolveProvider()).id });
+      } catch (e) {
+        return sendJson(res, 503, { ok: false, error: (e as Error).message });
+      }
+    }
+
+    if (req.method === "POST" && path === "/api/chat") return chat(req, res);
+
+    // /api/courses[/select] and /api/courses/:course/materials[/:material/(select|pdf)]
+    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    if (seg[0] === "api" && seg[1] === "courses") {
+      const [, , a, b, c, d] = seg;
+      if (req.method === "GET" && !a) return sendJson(res, 200, await overview());
+      if (req.method === "POST" && !a) {
+        const course = await library.create((await readJson(req)).name);
+        await library.setActiveCourse(course.id);
+        return sendJson(res, 201, { course: await courseView(course) });
+      }
+      if (req.method === "POST" && a === "select" && !b) {
+        const id = String((await readJson(req)).id ?? "");
+        await library.setActiveCourse(id);
+        return sendJson(res, 200, await overview());
+      }
+      if (a && b === "materials") {
+        if (req.method === "POST" && !c) return upload(req, res, a);
+        if (req.method === "POST" && c && d === "select") {
+          const course = await library.setActiveMaterial(a, c);
+          return sendJson(res, 200, { course: await courseView(course) });
+        }
+        if (req.method === "GET" && c && d === "pdf") return servePdf(res, a, c);
+      }
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  async function servePdf(res: ServerResponse, courseId: string, materialId: string): Promise<void> {
+    const file = library.pdfPath(courseId, materialId);
+    const st = await stat(file).catch(() => null);
+    if (!st) throw new HttpError(404, "PDF not stored");
+    res.writeHead(200, {
+      "content-type": "application/pdf",
+      "content-length": st.size,
+      "content-disposition": "inline",
+      "cache-control": "no-store",
+    });
+    createReadStream(file).on("error", () => res.destroy()).pipe(res);
+  }
+
+  async function upload(req: IncomingMessage, res: ServerResponse, courseId: string): Promise<void> {
+    let filename = "";
+    try {
+      filename = decodeURIComponent(String(req.headers["x-filename"] ?? ""));
+    } catch {
+      /* falls through to the check below */
+    }
+    if (!/\.pdf$/i.test(filename) || filename.length > 200) throw new HttpError(400, "Upload a .pdf file");
+    if (!(await library.get(courseId))) throw new HttpError(404, "No such course");
+
+    await mkdir(tmpDir, { recursive: true });
+    const tmp = join(tmpDir, `${randomUUID()}.part`);
+    let size = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        size += chunk.length;
+        cb(size > MAX_UPLOAD ? new HttpError(413, "PDF larger than 300 MB") : null, chunk);
+      },
+    });
+    try {
+      const out = await open(tmp, "w");
+      await pipeline(req, limit, out.createWriteStream());
+      const head = Buffer.alloc(5);
+      const fh = await open(tmp, "r");
+      await fh.read(head, 0, 5, 0);
+      await fh.close();
+      if (head.toString("latin1") !== "%PDF-") throw new HttpError(400, "Not a PDF file");
+      await library.addMaterial(courseId, tmp, filename); // moves tmp into the course
+      const course = (await library.get(courseId))!;
+      sendJson(res, 200, { course: await courseView(course) });
+    } finally {
+      await rm(tmp, { force: true });
+    }
+  }
+
+  async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readJson(req);
+    const history: Message[] = (Array.isArray(body.messages) ? body.messages : [])
+      .filter((m: any) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
+      .slice(-MAX_HISTORY)
+      .map((m: any) => ({ role: m.role, content: String(m.content).slice(0, 20_000) }));
+    const last = history.at(-1);
+    if (last?.role !== "user" || !last.content.trim()) throw new HttpError(400, "Send a user message");
+
+    let provider: LLMProvider;
+    try {
+      provider = await resolveProvider();
+    } catch (e) {
+      throw new HttpError(503, (e as Error).message);
+    }
+
+    const course = typeof body.courseId === "string" ? await library.get(body.courseId) : null;
+    if (typeof body.courseId === "string" && !course) throw new HttpError(404, "No such course");
+    const sources: ContextSource[] = [];
+    for (const m of course?.materials ?? []) {
+      const source = await library.source(course!.id, m.id).catch(() => null);
+      if (source) sources.push({ id: m.id, label: m.file, source });
+    }
+    const fallbackRefs = (Array.isArray(body.contextRefs) ? body.contextRefs : []).filter(
+      (r: unknown): r is string => typeof r === "string" && REF.test(r),
+    );
+    const ac = new AbortController();
+    res.on("close", () => ac.abort());
+    // "chapter 3" / "the first chapter" are resolved by number. Anything else is routed by the
+    // model from the table of contents; if that fails we fall back to keyword search.
+    const routedRefs =
+      course && sources.length && !hasExplicitRef(last.content)
+        ? ((await routeChapters(provider, sources, history, ac.signal)) ?? undefined)
+        : undefined;
+    const ctx = course && sources.length ? await buildContext(sources, last.content, { activeId: course.activeMaterial, fallbackRefs, routedRefs }) : null;
+
+    let system = "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n";
+    if (course && ctx) {
+      const toc = sources
+        .map(({ label, source }) => {
+          const lines = source.index.chapters.map(
+            (c) => `  ${c.number !== undefined ? `ch ${c.number}` : "-"}: ${c.title} (p${c.startPage}-${c.endPage})`,
+          );
+          return `${label}\n${lines.join("\n")}`;
+        })
+        .join("\n");
+      system += `\nThe student is studying the course "${course.name}". Its materials and tables of contents:\n${toc}\n`;
+      if (ctx.material) {
+        system += `\nRelevant course material. Ground answers in it and cite pages like [p81]:\n<course_material>\n${ctx.material}</course_material>\n`;
+      } else if (ctx.refMissing) {
+        system += "\nThe student named a chapter or part that is not in this course's split. Say so and list the available chapters. Do not guess.\n";
+      } else {
+        system += "\nNo chapter matched this question. Answer from general knowledge and say the course material was not consulted.\n";
+      }
+    } else if (course) {
+      system += `\nThe student's course "${course.name}" has no material yet. Answer from general knowledge.\n`;
+    }
+
+    const multi = sources.length > 1;
+    const label = (ctx?.picked ?? [])
+      .map(({ material, chapter: c }) =>
+        `${multi ? `${material} · ` : ""}${c.number !== undefined ? `Ch ${c.number}: ` : ""}${c.title} (p${c.startPage}-${c.endPage})`,
+      )
+      .join("; ");
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store",
+      "x-context": encodeURIComponent(label),
+      "x-context-refs": (ctx?.picked ?? []).map((p) => p.ref).join(","),
+    });
+    const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
+    try {
+      for (const w of ctx?.warnings ?? []) emit({ t: "warning", message: w });
+      for await (const text of provider.stream({
+        messages: [{ role: "system", content: system }, ...history],
+        maxTokens: 4096,
+        signal: ac.signal,
+      })) {
+        emit({ t: "delta", text });
+      }
+    } catch (e) {
+      if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
+    }
+    res.end();
+  }
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res, server).catch((e) => {
+      const known = e instanceof HttpError || e instanceof LibraryError;
+      if (!known) console.error(e);
+      if (res.headersSent) return void res.end();
+      sendJson(res, known ? (e as HttpError).status : 500, { error: known ? (e as Error).message : "Internal error" });
+    });
+  });
+  return server;
+}

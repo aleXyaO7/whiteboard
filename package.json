@@ -1,0 +1,18 @@
+{
+  "name": "whiteboard",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @whiteboard/core && npm run build -w @whiteboard/cli && npm run build -w @whiteboard/server",
+    "start": "npm run build && npm start -w @whiteboard/server",
+    "test": "npm run build && npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

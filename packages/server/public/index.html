@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Whiteboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="banner" class="banner" hidden role="alert"></div>
+  <main class="layout" id="layout">
+    <section class="board" id="board" aria-label="Whiteboard">
+      <header class="board-bar">
+        <button class="btn" id="courseBtn" type="button">Select course</button>
+        <button class="btn" id="outlineBtn" type="button" aria-pressed="true" hidden>Files</button>
+        <select id="materialSelect" class="select" aria-label="Material in this course" hidden></select>
+        <span class="course-name" id="courseName"></span>
+      </header>
+      <div class="board-main">
+      <nav class="outline" id="outline" aria-label="Files" hidden></nav>
+      <div class="splitter" id="splitTree" role="separator" aria-orientation="vertical" aria-label="Resize file tree" tabindex="0" hidden></div>
+      <div class="surface" id="surface">
+        <div class="empty" id="empty">
+          <p id="emptyTitle">Create a course to begin</p>
+          <p class="hint" id="emptyHint">Use Select course</p>
+        </div>
+        <iframe id="pdf" class="pdf" title="Course material" hidden></iframe>
+        <div class="busy" id="busy" hidden>Splitting chapters…</div>
+      </div>
+      </div>
+    </section>
+
+    <div class="splitter" id="splitChat" role="separator" aria-orientation="vertical" aria-label="Resize chat" tabindex="0"></div>
+
+    <aside class="chat" aria-label="Chat">
+      <header class="chat-bar">
+        <strong>Chat</strong>
+        <span class="pill" id="provider">checking…</span>
+      </header>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <form class="composer" id="form">
+        <textarea id="input" rows="2" placeholder="Ask about the course…" disabled></textarea>
+        <button id="send" class="btn primary" type="submit" disabled>Send</button>
+      </form>
+    </aside>
+  </main>
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <header class="dlg-head">
+      <strong id="dlgTitle">Courses</strong>
+      <button class="btn" id="dlgClose" type="button">Done</button>
+    </header>
+    <div class="dlg-body">
+      <section>
+        <h3>Your courses</h3>
+        <ul class="list" id="courseList"></ul>
+        <form class="row" id="newCourse">
+          <input id="newCourseName" placeholder="New course name" maxlength="80" required autocomplete="off">
+          <button class="btn primary" type="submit">Create</button>
+        </form>
+      </section>
+      <section>
+        <h3 id="matHead">Materials</h3>
+        <ul class="list" id="matList"></ul>
+        <label class="btn" for="fileInput" id="addBtn">Add PDF</label>
+        <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+        <p class="hint" id="dlgMsg" role="status"></p>
+      </section>
+    </div>
+  </dialog>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
