@@ -141,9 +141,10 @@ interruptions and check-ins.
 
 ## Next steps
 
-1. Study 3-5 lectures: 18.100A lectures on sequences and on the
-   derivative (to match the chapter-5 test), plus two Strang lectures.
-2. Note the habits and draft the rules in our own words.
+1. Done (2026-12-17): lectures from maths, physics, computing, economics,
+   history and philosophy studied. The rules, sorted into core and
+   per-subject families, are in `teaching-habits.md`.
+2. Add a second lecturer to each family that has only one.
 3. Read the Kestin prompt guidelines and the LearnLM Appendix M critic
    prompts before finalising.
 4. Build `styleInstructions` and run the with/without comparison on
@@ -156,6 +157,14 @@ interruptions and check-ins.
 - MIT 18.06 lecture videos: https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/video_galleries/video-lectures/
 - MIT 18.03 lecture videos: https://www.ocw.mit.edu/courses/18-03-differential-equations-spring-2010/video_galleries/video-lectures
 - MIT 6.006 lecture videos: https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/video_galleries/lecture-videos
+- Yale PHYS 200: https://oyc.yale.edu/physics/phys-200
+- Yale ECON 252 (2011): https://oyc.yale.edu/economics/econ-252
+- Yale HIST 119: https://oyc.yale.edu/history/hist-119
+- Yale PHIL 176: https://oyc.yale.edu/philosophy/phil-176
+- Yale ECON 159: https://oyc.yale.edu/economics/econ-159
+- Yale CHEM 125a: https://oyc.yale.edu/chemistry/chem-125a
+- Stanford EE261: https://see.stanford.edu/Course/EE261
+- MIT 18.03SC: https://ocw.mit.edu/courses/18-03sc-differential-equations-fall-2011/
 - MIT removes Lewin's courses: https://news.mit.edu/2014/lewin-courses-removed-1208
 - Open Yale Courses terms: https://oyc.yale.edu/terms
 - Stanford Engineering Everywhere FAQ: https://see.stanford.edu/UsingSEE
