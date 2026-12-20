@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ingestPdfFile } from "./ingest/ingest.js";
 import { loadSource, type LoadedSource } from "./ingest/store.js";
+import { normalizeFamilies, type Family } from "./teaching/style.js";
 
 /** `<repo>/sources`, or $WHITEBOARD_DIR. Absolute, so it does not depend on the directory you launch from. */
 export function defaultDataDir(env: Record<string, string | undefined> = process.env): string {
@@ -23,6 +24,8 @@ export interface CourseMeta {
   name: string;
   createdAt: string;
   materials: MaterialMeta[];
+  /** Subject families whose teaching rules lectures use. Empty means core rules only. */
+  families: Family[];
   /** Last added, unless the user picked another. Absent when the course is empty. */
   activeMaterial?: string;
 }
@@ -105,7 +108,7 @@ export class Library {
     const st = await stat(dir).catch(() => null);
     if (!st?.isDirectory()) return null;
 
-    let saved: { name?: string; createdAt?: string; activeMaterial?: string } = {};
+    let saved: { name?: string; createdAt?: string; activeMaterial?: string; families?: unknown } = {};
     try {
       saved = JSON.parse(await readFile(join(dir, "course.json"), "utf8"));
     } catch {
@@ -127,6 +130,7 @@ export class Library {
       name: saved.name || id,
       createdAt: saved.createdAt ?? st.mtime.toISOString(),
       materials,
+      families: normalizeFamilies(saved.families),
       activeMaterial: active,
     };
   }
@@ -134,7 +138,7 @@ export class Library {
   private async save(c: CourseMeta): Promise<void> {
     await writeFile(
       join(this.courseDir(c.id), "course.json"),
-      JSON.stringify({ name: c.name, createdAt: c.createdAt, activeMaterial: c.activeMaterial }, null, 2),
+      JSON.stringify({ name: c.name, createdAt: c.createdAt, activeMaterial: c.activeMaterial, families: c.families }, null, 2),
     );
   }
 
@@ -145,14 +149,14 @@ export class Library {
     return all.filter((c): c is CourseMeta => c !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async create(rawName: unknown): Promise<CourseMeta> {
+  async create(rawName: unknown, rawFamilies?: unknown): Promise<CourseMeta> {
     const name = typeof rawName === "string" ? rawName.trim() : "";
     if (!name || name.length > 80) throw new LibraryError(400, "Course name must be 1 to 80 characters");
     return this.lock("*", async () => {
       await mkdir(this.coursesDir, { recursive: true });
       const id = unique(slug(name, "course"), new Set(await readdir(this.coursesDir)));
       await mkdir(join(this.coursesDir, id));
-      const course: CourseMeta = { id, name, createdAt: new Date().toISOString(), materials: [] };
+      const course: CourseMeta = { id, name, createdAt: new Date().toISOString(), materials: [], families: normalizeFamilies(rawFamilies) };
       await this.save(course);
       return course;
     });
@@ -188,6 +192,20 @@ export class Library {
       if (!course) throw new LibraryError(404, "No such course");
       if (!course.materials.some((m) => m.id === materialId)) throw new LibraryError(404, "No such material");
       course.activeMaterial = materialId;
+      await this.save(course);
+      return course;
+    });
+  }
+
+  /** Unknown family ids are rejected, so a typo cannot silently drop a family. */
+  async setFamilies(courseId: string, raw: unknown): Promise<CourseMeta> {
+    if (!Array.isArray(raw) || raw.length !== normalizeFamilies(raw).length || new Set(raw).size !== raw.length) {
+      throw new LibraryError(400, "families must be a list of known subject families");
+    }
+    return this.lock(courseId, async () => {
+      const course = await this.get(courseId);
+      if (!course) throw new LibraryError(404, "No such course");
+      course.families = normalizeFamilies(raw);
       await this.save(course);
       return course;
     });

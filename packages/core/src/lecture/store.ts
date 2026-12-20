@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Block } from "./deliver.js";
 import type { PlanDraft, Segment } from "./plan.js";
 
 /** Which chapter a lecture teaches. */
@@ -22,8 +23,15 @@ export interface LecturePlan {
   segments: Segment[];
   /** Id of the segment the student is on. */
   current: string;
+  /** Taught segments by id, replayed instead of asking the model again. */
+  delivered?: Record<string, Delivery>;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Delivery {
+  blocks: Block[];
+  at: string;
 }
 
 export interface LectureSummary {
@@ -129,6 +137,20 @@ export class LectureStore {
       if (!plan.segments.some((s) => s.id === segmentId)) throw new LectureError(400, "No such segment");
       plan.current = segmentId;
       plan.updatedAt = new Date().toISOString();
+      await this.write(plan);
+      return plan;
+    });
+  }
+
+  /** Saves a taught segment, replacing any earlier teaching of it. */
+  async saveDelivery(id: string, segmentId: string, blocks: Block[]): Promise<LecturePlan> {
+    return withLock(this.file(id), async () => {
+      const plan = await this.get(id);
+      if (!plan) throw new LectureError(404, "No such lecture");
+      if (!plan.segments.some((s) => s.id === segmentId)) throw new LectureError(400, "No such segment");
+      const now = new Date().toISOString();
+      plan.delivered = { ...plan.delivered, [segmentId]: { blocks, at: now } };
+      plan.updatedAt = now;
       await this.write(plan);
       return plan;
     });

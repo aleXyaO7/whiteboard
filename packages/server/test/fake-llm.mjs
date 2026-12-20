@@ -1,5 +1,7 @@
 // Test provider.
-// - stream: returns the system prompt it was given, so tests can inspect it.
+// - stream: returns the system prompt it was given, so tests can inspect it. When teaching a
+//   lecture segment it writes tagged blocks instead, split mid-marker; the chapter title picks
+//   a failure: "Mute" writes nothing, "Dies" throws after one block, "Slow" waits to be aborted.
 // - complete: for lecture planning, returns a 3-segment plan inside the chapter's pages
 //   (or an unusable reply when the chapter title contains "Broken"); otherwise "[]",
 //   which chapter routing reads as "no chapter needed".
@@ -9,7 +11,21 @@ export default {
     return {
       id: "fake",
       async *stream(req) {
-        yield req.messages.find((m) => m.role === "system")?.content ?? "";
+        const system = req.messages.find((m) => m.role === "system")?.content ?? "";
+        if (!/teach one segment of a lecture/i.test(system)) {
+          yield system;
+          return;
+        }
+        const user = req.messages.find((m) => m.role === "user")?.content ?? "";
+        if (/Mute/.test(user)) return;
+        const title = /Teach segment \d+: (.+?) \(pages/.exec(user)?.[1] ?? "?";
+        yield `::say\nTeaching ${title}${/quantifiers/.test(system) ? " with proof rules" : ""}.\n::bo`;
+        if (/Dies/.test(user)) throw new Error("stream broke");
+        if (/Slow/.test(user)) {
+          await new Promise((resolve) => req.signal?.addEventListener("abort", resolve));
+          return;
+        }
+        yield "ard\n$$x^2$$\n::check\nWhy?\n";
       },
       async complete(req) {
         const system = req.messages.find((m) => m.role === "system")?.content ?? "";
