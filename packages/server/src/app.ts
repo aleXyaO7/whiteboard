@@ -11,7 +11,11 @@ import {
   buildContext,
   capAtPage,
   createProvider,
+  deliverSegment,
+  FAMILIES,
   generatePlan,
+  SegmentParser,
+  slicePages,
   defaultDataDir,
   hasExplicitRef,
   Library,
@@ -42,6 +46,8 @@ const MAX_HISTORY = 20;
 const REF = /^[\w.-]+:\d+$/;
 /** Chapter text sent to the model when planning a lecture. */
 const MAX_PLAN_CHARS = 120_000;
+/** Page text sent to the model when teaching one segment. */
+const MAX_SEGMENT_CHARS = 60_000;
 
 const STATIC: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -138,14 +144,14 @@ export function createApp(opts: AppOptions = {}): Server {
         };
       }),
     );
-    return { id: c.id, name: c.name, activeMaterial: c.activeMaterial ?? materials[0]?.id ?? null, materials };
+    return { id: c.id, name: c.name, families: c.families, activeMaterial: c.activeMaterial ?? materials[0]?.id ?? null, materials };
   }
 
   async function overview() {
     const courses = await library.list();
     // With nothing chosen yet, open the newest course instead of showing an empty board.
     const active = (await library.activeCourseId()) ?? courses[0]?.id ?? null;
-    return { courses: await Promise.all(courses.map(courseView)), active };
+    return { courses: await Promise.all(courses.map(courseView)), active, families: FAMILIES };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, server: Server): Promise<void> {
@@ -194,13 +200,16 @@ export function createApp(opts: AppOptions = {}): Server {
 
     if (req.method === "POST" && path === "/api/chat") return chat(req, res);
 
-    // /api/courses[/select] and /api/courses/:course/materials[/:material/(select|pdf)]
+    // /api/courses[/select], /api/courses/:course, /api/courses/:course/materials[/:material/(select|pdf)]
+    // and /api/courses/:course/lectures[/:id[/segments/:segment/deliver]]
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
     if (seg[0] === "api" && seg[1] === "courses") {
-      const [, , a, b, c, d] = seg;
+      const [, , a, b, c, d, e, f, ...rest] = seg;
+      if (rest.length) throw new HttpError(404, "Not found");
       if (req.method === "GET" && !a) return sendJson(res, 200, await overview());
       if (req.method === "POST" && !a) {
-        const course = await library.create((await readJson(req)).name);
+        const body = await readJson(req);
+        const course = await library.create(body.name, body.families);
         await library.setActiveCourse(course.id);
         return sendJson(res, 201, { course: await courseView(course) });
       }
@@ -209,7 +218,15 @@ export function createApp(opts: AppOptions = {}): Server {
         await library.setActiveCourse(id);
         return sendJson(res, 200, await overview());
       }
-      if (a && b === "lectures") return lectures(req, res, a, c, d);
+      if (req.method === "PATCH" && a && a !== "select" && !b) {
+        const course = await library.setFamilies(a, (await readJson(req)).families);
+        return sendJson(res, 200, { course: await courseView(course) });
+      }
+      if (a && b === "lectures") {
+        if (c && d === "segments" && e && f === "deliver" && req.method === "POST") return deliver(res, a, c, e);
+        if (e || f) throw new HttpError(404, "Not found");
+        return lectures(req, res, a, c, d);
+      }
       if (a && b === "materials") {
         if (req.method === "POST" && !c) return upload(req, res, a);
         if (req.method === "POST" && c && d === "select") {
@@ -278,6 +295,65 @@ export function createApp(opts: AppOptions = {}): Server {
       return sendJson(res, 200, { lecture: await store.setCurrent(id, current) });
     }
     throw new HttpError(404, "Not found");
+  }
+
+  /**
+   * POST /api/courses/:course/lectures/:id/segments/:segment/deliver: teaches one segment.
+   * Streams NDJSON block events (`start`, `delta`, `end`), then `done` once the teaching is
+   * saved, or `error`. A stream the student aborts saves nothing.
+   */
+  async function deliver(res: ServerResponse, courseId: string, lectureId: string, segmentId: string): Promise<void> {
+    const course = await library.get(courseId);
+    if (!course) throw new HttpError(404, "No such course");
+    const store = new LectureStore(library.courseDir(course.id));
+    const lecture = await store.get(lectureId);
+    if (!lecture) throw new HttpError(404, "No such lecture");
+    const index = lecture.segments.findIndex((s) => s.id === segmentId);
+    if (index < 0) throw new HttpError(404, "No such segment");
+    const segment = lecture.segments[index]!;
+    const [materialId, chapterNum] = lecture.source.ref.split(":") as [string, string];
+    const source = course.materials.some((m) => m.id === materialId) ? await library.source(course.id, materialId).catch(() => null) : null;
+    if (!source || !source.index.chapters.some((ch) => ch.id === Number(chapterNum))) {
+      throw new HttpError(409, "This lecture's textbook is no longer in the course");
+    }
+
+    let provider: LLMProvider;
+    try {
+      provider = await resolveProvider();
+    } catch (e) {
+      throw new HttpError(503, (e as Error).message);
+    }
+    const ac = new AbortController();
+    res.on("close", () => ac.abort());
+    const pages = slicePages(await source.text(Number(chapterNum)), segment.pages.start, segment.pages.end);
+    const material = capAtPage(pages, MAX_SEGMENT_CHARS).text;
+
+    res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+    const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
+    const parser = new SegmentParser();
+    try {
+      for await (const evt of deliverSegment(
+        provider,
+        {
+          lectureTitle: lecture.title,
+          chapterTitle: lecture.source.chapterTitle,
+          segments: lecture.segments,
+          index,
+          material,
+          families: course.families,
+        },
+        { signal: ac.signal, parser },
+      )) {
+        emit(evt);
+      }
+      if (ac.signal.aborted) return void res.end();
+      if (!parser.blocks.length) throw new Error("The model wrote nothing to teach");
+      const saved = await store.saveDelivery(lecture.id, segment.id, parser.blocks);
+      emit({ t: "done", delivery: saved.delivered![segment.id] });
+    } catch (e) {
+      if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
+    }
+    res.end();
   }
 
   async function servePdf(res: ServerResponse, courseId: string, materialId: string): Promise<void> {

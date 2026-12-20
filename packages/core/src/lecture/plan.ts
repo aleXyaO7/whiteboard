@@ -1,4 +1,5 @@
 import type { LLMProvider, Message } from "../llm/types.js";
+import { structureInstructions } from "../teaching/style.js";
 
 export interface Segment {
   /** "s1", "s2", ... assigned here, never taken from the model. */
@@ -156,7 +157,8 @@ const SYSTEM =
   "- goal: one sentence on what the student should be able to do after the segment.\n" +
   "- pages: the source pages the segment covers, inside the chapter's page range.\n" +
   `- board: up to ${MAX_BOARD_ITEMS} short points or equations to write on the board, in Markdown with LaTeX ($...$ inline, $$...$$ display).\n` +
-  "- In JSON strings, escape every LaTeX backslash as \\\\ (write \\\\frac, not \\frac).";
+  "- In JSON strings, escape every LaTeX backslash as \\\\ (write \\\\frac, not \\frac).\n\n" +
+  structureInstructions();
 
 /** Asks the model for a plan, retrying once if the reply is unusable. */
 export async function generatePlan(provider: LLMProvider, input: PlanInput, opts: { signal?: AbortSignal } = {}): Promise<PlanDraft> {

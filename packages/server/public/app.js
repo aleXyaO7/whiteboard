@@ -15,9 +15,10 @@ const el = {
   messages: $("messages"), form: $("form"), input: $("input"), send: $("send"),
   dlg: $("dlg"), dlgClose: $("dlgClose"), courseList: $("courseList"), matList: $("matList"), matHead: $("matHead"),
   newCourse: $("newCourse"), newName: $("newCourseName"), file: $("fileInput"), addBtn: $("addBtn"), dlgMsg: $("dlgMsg"),
+  families: $("families"), familyList: $("familyList"),
 };
 
-const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null, lectures: [], lecture: null, planning: false, busy: [] };
+const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null, lectures: [], lecture: null, planning: false, busy: [], families: [], delivery: null };
 
 const activeCourse = () => state.courses.find((c) => c.id === state.activeId) ?? null;
 const activeMaterial = () => {
@@ -354,9 +355,165 @@ function renderLecture(lec) {
       b.append(num, body);
       b.addEventListener("click", () => moveToSegment(seg.id));
       li.append(b);
+      if (seg.id === lec.current) li.append(livePanel(lec, i));
       return li;
     }),
   );
+  paintLive();
+}
+
+/* ---------- teaching a segment ---------- */
+
+/** Controls, blocks and status for the current segment. paintLive() fills them in. */
+function livePanel(lec, i) {
+  const panel = Object.assign(document.createElement("div"), { className: "seg-live", id: "segLive" });
+  const controls = Object.assign(document.createElement("div"), { className: "seg-controls" });
+  const btn = (id, text, onClick, cls = "btn") => {
+    const b = Object.assign(document.createElement("button"), { type: "button", className: cls, id, textContent: text });
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const sid = lec.segments[i].id;
+  const next = lec.segments[i + 1];
+  controls.append(
+    btn("segPlay", "Teach", () => (isStreaming(lec.id, sid) ? pauseDelivery() : deliver(sid)), "btn primary"),
+    btn("segRedo", "Re-teach", () => deliver(sid)),
+  );
+  if (next) controls.append(btn("segNext", "Next segment", () => nextSegment(next.id)));
+  controls.append(Object.assign(document.createElement("span"), { className: "seg-status", id: "segStatus" }));
+  const blocks = Object.assign(document.createElement("div"), { className: "seg-blocks", id: "segBlocks" });
+  blocks.setAttribute("aria-live", "polite");
+  panel.append(controls, blocks);
+  return panel;
+}
+
+const isStreaming = (lectureId, sid) => {
+  const d = state.delivery;
+  return !!d && d.lectureId === lectureId && d.sid === sid && d.status === "streaming";
+};
+
+/** Blocks to show for a segment: the teaching in progress (or paused), else the saved one. */
+function shownDelivery(lec, sid) {
+  const d = state.delivery;
+  if (d && d.lectureId === lec.id && d.sid === sid) return d;
+  const saved = lec.delivered?.[sid];
+  return saved ? { blocks: saved.blocks, live: null, status: "saved" } : null;
+}
+
+function blockNode(kind, text, fresh) {
+  const div = document.createElement("div");
+  div.className = `blk-${kind} md${fresh ? " blk-new" : ""}`;
+  // renderPlain escapes raw HTML and drops links, so model text is safe in innerHTML.
+  div.innerHTML = renderPlain(text);
+  return div;
+}
+
+let liveFrame = 0;
+let paintedBlocks = 0;
+function scheduleLive() {
+  if (!liveFrame) liveFrame = requestAnimationFrame(() => { liveFrame = 0; paintLive(); });
+}
+
+function paintLive() {
+  const lec = state.lecture;
+  const blocksEl = $("segBlocks");
+  if (!lec || !blocksEl) return;
+  const sid = lec.current;
+  const shown = shownDelivery(lec, sid);
+  const streaming = isStreaming(lec.id, sid);
+  const nearBottom = el.lecture.scrollHeight - el.lecture.scrollTop - el.lecture.clientHeight < 80;
+
+  const blocks = shown?.blocks ?? [];
+  // Only blocks finished since the last paint get the entrance animation.
+  const fresh = blocksEl.dataset.sid === sid ? paintedBlocks : blocks.length;
+  const nodes = blocks.map((b, i) => blockNode(b.kind, b.text, streaming && i >= fresh));
+  const live = shown?.live;
+  if (live) {
+    if (live.kind === "say") nodes.push(blockNode("say", live.text, false));
+    else nodes.push(Object.assign(document.createElement("div"), { className: "blk-writing", textContent: live.kind === "check" ? "Writing a question…" : "Writing on the board…" }));
+  }
+  blocksEl.replaceChildren(...nodes);
+  blocksEl.dataset.sid = sid;
+  paintedBlocks = blocks.length;
+
+  const play = $("segPlay");
+  const redo = $("segRedo");
+  const status = $("segStatus");
+  play.textContent = streaming ? "Pause" : shown?.status === "paused" ? "Resume" : "Teach";
+  play.hidden = !streaming && shown?.status === "saved";
+  redo.hidden = streaming || shown?.status !== "saved";
+  status.classList.toggle("err", shown?.status === "error");
+  status.textContent =
+    streaming ? "Teaching…" :
+    shown?.status === "paused" ? "Paused. Resume starts this segment again." :
+    shown?.status === "error" ? `Could not teach this segment: ${shown.error}` : "";
+  if (nearBottom && streaming) el.lecture.scrollTop = el.lecture.scrollHeight;
+}
+
+/** Stops any teaching in progress; what it wrote so far is discarded. */
+function stopDelivery() {
+  state.delivery?.ac.abort();
+  state.delivery = null;
+}
+
+function pauseDelivery() {
+  const d = state.delivery;
+  if (!d || d.status !== "streaming") return;
+  d.status = "paused";
+  d.ac.abort();
+  paintLive();
+}
+
+async function nextSegment(id) {
+  await moveToSegment(id);
+  const lec = state.lecture;
+  if (lec?.current === id && !lec.delivered?.[id]) deliver(id);
+}
+
+/** Streams the teaching of one segment of the open lecture onto the board. */
+async function deliver(sid) {
+  const lec = state.lecture;
+  if (!lec) return;
+  if (!state.ready) return showBanner("No LLM provider is configured.");
+  stopDelivery();
+  const d = { lectureId: lec.id, sid, blocks: [], live: null, status: "streaming", error: "", ac: new AbortController() };
+  state.delivery = d;
+  paintLive();
+  try {
+    const url = `${lecturesUrl(lec.courseId)}/${encodeURIComponent(lec.id)}/segments/${encodeURIComponent(sid)}/deliver`;
+    const r = await fetch(url, { method: "POST", signal: d.ac.signal });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const evt = JSON.parse(line);
+        if (evt.t === "start") d.live = { kind: evt.kind, text: "" };
+        else if (evt.t === "delta" && d.live) d.live.text += evt.text;
+        else if (evt.t === "end") { d.blocks.push(evt.block); d.live = null; }
+        else if (evt.t === "done") {
+          if (state.lecture?.id === lec.id) state.lecture.delivered = { ...state.lecture.delivered, [sid]: evt.delivery };
+          if (state.delivery === d) state.delivery = null;
+        } else if (evt.t === "error") throw new Error(evt.message);
+        if (state.delivery === d) scheduleLive();
+      }
+    }
+    if (state.delivery === d) throw new Error("The connection closed before the segment was finished");
+  } catch (e) {
+    if (state.delivery !== d || d.ac.signal.aborted) return; // paused or replaced
+    d.status = "error";
+    d.error = e.message;
+    d.live = null;
+  }
+  if (liveFrame) { cancelAnimationFrame(liveFrame); liveFrame = 0; }
+  paintLive();
 }
 
 function item(text, sub, current, onClick) {
@@ -401,6 +558,29 @@ function renderDialog() {
       : [none("Select or create a course first.")]),
   );
   el.addBtn.setAttribute("aria-disabled", String(!c));
+
+  el.families.hidden = !c || !state.families.length;
+  el.familyList.replaceChildren(
+    ...(c ? state.families : []).map((f) => {
+      const label = document.createElement("label");
+      const box = Object.assign(document.createElement("input"), { type: "checkbox", value: f.id, checked: (c.families ?? []).includes(f.id) });
+      box.addEventListener("change", () => setFamilies(c.id));
+      label.append(box, document.createTextNode(f.label));
+      return label;
+    }),
+  );
+}
+
+async function setFamilies(courseId) {
+  const families = [...el.familyList.querySelectorAll("input:checked")].map((x) => x.value);
+  try {
+    const { course } = await api(`/api/courses/${encodeURIComponent(courseId)}`, { method: "PATCH", json: { families } });
+    state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
+    setDlgMsg("Teaching style saved. It applies to segments taught from now on.");
+  } catch (e) {
+    setDlgMsg(e.message, true);
+    renderDialog();
+  }
 }
 
 function render() {
@@ -411,7 +591,8 @@ function render() {
 /* ---------- actions ---------- */
 
 async function refresh() {
-  const { courses, active } = await api("/api/courses");
+  const { courses, active, families } = await api("/api/courses");
+  state.families = families ?? [];
   state.courses = courses;
   state.activeId = active;
   render();
@@ -451,6 +632,7 @@ async function startLecture(materialId, chapterId) {
     showBanner("");
     // Open it only if the student is still in that course; it is saved either way.
     if (state.activeId === c.id) {
+      stopDelivery();
       state.lecture = lecture;
       await loadLectures();
     }
@@ -467,6 +649,7 @@ async function openLecture(id) {
   if (!c) return;
   try {
     const { lecture } = await api(`${lecturesUrl(c.id)}/${encodeURIComponent(id)}`);
+    stopDelivery();
     state.lecture = lecture;
     render();
   } catch (e) {
@@ -477,6 +660,7 @@ async function openLecture(id) {
 async function moveToSegment(segmentId) {
   const lec = state.lecture;
   if (!lec || lec.current === segmentId) return;
+  stopDelivery();
   try {
     const { lecture } = await api(`${lecturesUrl(lec.courseId)}/${encodeURIComponent(lec.id)}`, {
       method: "PATCH",
@@ -492,6 +676,7 @@ async function moveToSegment(segmentId) {
 }
 
 el.lecBack.addEventListener("click", () => {
+  stopDelivery();
   state.lecture = null;
   render();
 });
@@ -503,6 +688,10 @@ function resetChatContext() {
 async function selectCourse(id) {
   try {
     const { courses, active } = await api("/api/courses/select", { method: "POST", json: { id } });
+    if (active !== state.activeId) {
+      stopDelivery();
+      state.lecture = null;
+    }
     state.courses = courses;
     state.activeId = active;
     state.lectures = [];
@@ -521,6 +710,7 @@ async function selectMaterial(id) {
   try {
     const { course } = await api(`/api/courses/${encodeURIComponent(c.id)}/materials/${encodeURIComponent(id)}/select`, { method: "POST" });
     state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
+    stopDelivery();
     state.lecture = null; // show the chosen textbook, not the open lecture
     resetChatContext();
     render();
@@ -563,6 +753,7 @@ async function upload(file) {
       body: file,
     });
     state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
+    stopDelivery();
     state.lecture = null; // show the new textbook
     resetChatContext();
     render();

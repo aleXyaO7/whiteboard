@@ -18,22 +18,25 @@ Working:
 - **Providers** (`packages/core/src/llm`): Anthropic, OpenAI-compatible, a `claude -p` CLI bridge, and plugins. Streaming everywhere.
 - **Server + UI** (`packages/server`): course/material management, PDF viewer on the left, streaming chat on the right. Loopback only.
 - **CLI** (`packages/cli`): `check`, `courses`, `ingest`, `chapters`, `ask`.
+- **Rendering**: chat and lecture text render as Markdown with KaTeX.
+- **Lectures** (`packages/core/src/lecture`): a planned lecture per chapter (segments with goals, pages and board points), taught one segment at a time as board cards, narration and a closing check-in question. Taught segments are saved and replay without a model call.
+- **Teaching style** (`packages/core/src/teaching/style.ts`): core teaching rules plus rules per subject family, chosen per course. Sources and reasoning in `docs/teaching-habits.md`.
 
-Not there yet: the chat is reactive Q&A. There is no lecture, the board only shows the original PDF, and replies render as plain text.
+Not there yet: the student cannot interrupt a segment or answer its check-in, the plan does not adapt, and the board holds text and equations only (no graphs or diagrams).
 
 ## TBD
 
-### 1. Math and Markdown rendering
+### 1. Math and Markdown rendering (done)
 - Render chat and board output as Markdown with LaTeX (KaTeX or MathJax), inline `$...$` and display `$$...$$`.
 - Tell the model in the system prompt to write all math in LaTeX and show its working.
 - Handle partial LaTeX while a reply is still streaming (render on block boundaries or re-render safely).
 
-### 2. Lecture plan
+### 2. Lecture plan (done)
 - From the chosen chapter(s), generate a structured lecture plan: ordered segments, each with a goal, the source pages it covers, and what goes on the board.
 - Store the plan per session so it can be shown, resumed and edited.
 - Show progress through the plan in the UI.
 
-### 3. Lecture delivery
+### 3. Lecture delivery (done, except text-to-speech)
 - A lecture loop that streams one segment at a time, rather than one chat reply per question.
 - A structured output format that separates **board content** (equations, derivations, diagrams, key points) from **narration**.
 - Pace control: play, pause, next segment.
@@ -42,6 +45,7 @@ Not there yet: the chat is reactive Q&A. There is no lecture, the board only sho
 ### 4. The board
 - Replace or sit beside the PDF iframe with a writing surface the agent fills as it lectures (rendered LaTeX blocks, steps appearing in order, highlights).
 - Keep the source PDF reachable, and link board items back to their `[p N]` pages.
+- Graphs and diagrams where a picture changes what the student understands (behaviour over a range, geometry, contrasts, structure, magnitudes): a `::plot` block with a small JSON spec drawn by a plotting library, and later a `::diagram` block (for example Mermaid). The planner marks which board points need one.
 
 ### 5. Interruptions
 - The student can interrupt mid-segment. The current stream is aborted (the server already aborts on client disconnect via `AbortController`), the question is answered with the lecture so far as context, then the lecture resumes.
@@ -52,7 +56,6 @@ Not there yet: the chat is reactive Q&A. There is no lecture, the board only sho
 - Keep the revised plan visible so the student sees what changed.
 
 ### 7. Housekeeping
-- The `test` scripts in `packages/core` and `packages/server` expect `test/*.test.ts` and fixtures (`fixture-plugin.mjs`, `fake-llm.mjs`), but `.gitignore` ignores `test/`, so the tests are not in the repo and `npm test` fails. Commit the tests (and narrow the ignore rule to the root data folder if that was its intent).
 - OCR for scanned PDFs.
 
 ## Workflow

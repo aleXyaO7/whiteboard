@@ -153,3 +153,21 @@ body.dragging iframe { pointer-events: none; }
 .lecture .md > :last-child { margin-bottom: 0; }
 .lecture .md ul { padding-left: 1.2em; }
 .lecture .md .katex-display { margin: .3em 0; overflow-x: auto; overflow-y: hidden; }
+
+/* Teaching a segment: board cards and narration in the order the model wrote them. */
+.seg-live { margin: 6px 0 4px 2.6em; display: flex; flex-direction: column; gap: 10px; }
+.seg-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg-status { color: var(--muted); font-size: 13px; }
+.seg-status.err { color: var(--err); }
+.seg-blocks { display: flex; flex-direction: column; gap: 10px; }
+.blk-say { font-size: 15.5px; line-height: 1.6; }
+.blk-board { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: inset 3px 0 0 #8a8574; }
+.blk-check { padding: 10px 14px; border: 1px solid var(--accent); border-radius: 8px; background: #eef3fb; }
+.blk-check::before { content: "Check-in"; display: block; font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
+.blk-writing { color: var(--muted); font-style: italic; }
+@media (prefers-reduced-motion: no-preference) { .blk-new { animation: blk-in .3s ease-out; } }
+@keyframes blk-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+.families { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.families legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
+.families label { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 2px 0; cursor: pointer; }

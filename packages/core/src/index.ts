@@ -9,3 +9,5 @@ export * from "./library.js";
 export * from "./ingest/route.js";
 export * from "./lecture/plan.js";
 export * from "./lecture/store.js";
+export * from "./lecture/deliver.js";
+export * from "./teaching/style.js";
