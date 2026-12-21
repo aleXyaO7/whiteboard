@@ -152,11 +152,12 @@ export class Library {
   async create(rawName: unknown, rawFamilies?: unknown): Promise<CourseMeta> {
     const name = typeof rawName === "string" ? rawName.trim() : "";
     if (!name || name.length > 80) throw new LibraryError(400, "Course name must be 1 to 80 characters");
+    const families = rawFamilies === undefined ? [] : checkFamilies(rawFamilies);
     return this.lock("*", async () => {
       await mkdir(this.coursesDir, { recursive: true });
       const id = unique(slug(name, "course"), new Set(await readdir(this.coursesDir)));
       await mkdir(join(this.coursesDir, id));
-      const course: CourseMeta = { id, name, createdAt: new Date().toISOString(), materials: [], families: normalizeFamilies(rawFamilies) };
+      const course: CourseMeta = { id, name, createdAt: new Date().toISOString(), materials: [], families };
       await this.save(course);
       return course;
     });
@@ -199,13 +200,11 @@ export class Library {
 
   /** Unknown family ids are rejected, so a typo cannot silently drop a family. */
   async setFamilies(courseId: string, raw: unknown): Promise<CourseMeta> {
-    if (!Array.isArray(raw) || raw.length !== normalizeFamilies(raw).length || new Set(raw).size !== raw.length) {
-      throw new LibraryError(400, "families must be a list of known subject families");
-    }
+    const families = checkFamilies(raw);
     return this.lock(courseId, async () => {
       const course = await this.get(courseId);
       if (!course) throw new LibraryError(404, "No such course");
-      course.families = normalizeFamilies(raw);
+      course.families = families;
       await this.save(course);
       return course;
     });
@@ -233,4 +232,12 @@ export class Library {
     await mkdir(this.dir, { recursive: true });
     await writeFile(this.stateFile, JSON.stringify({ course: id }));
   }
+}
+
+/** `raw` as families, or a 400 unless it is a list of known, distinct subject families. */
+function checkFamilies(raw: unknown): Family[] {
+  if (!Array.isArray(raw) || raw.length !== normalizeFamilies(raw).length || new Set(raw).size !== raw.length) {
+    throw new LibraryError(400, "families must be a list of known subject families");
+  }
+  return normalizeFamilies(raw);
 }

@@ -395,9 +395,9 @@ const isStreaming = (lectureId, sid) => {
 /** Blocks to show for a segment: the teaching in progress (or paused), else the saved one. */
 function shownDelivery(lec, sid) {
   const d = state.delivery;
-  if (d && d.lectureId === lec.id && d.sid === sid) return d;
+  if (d && d.lectureId === lec.id && d.sid === sid) return { ...d, src: d };
   const saved = lec.delivered?.[sid];
-  return saved ? { blocks: saved.blocks, live: null, status: "saved" } : null;
+  return saved ? { blocks: saved.blocks, live: null, status: "saved", src: saved } : null;
 }
 
 function blockNode(kind, text, fresh) {
@@ -409,7 +409,6 @@ function blockNode(kind, text, fresh) {
 }
 
 let liveFrame = 0;
-let paintedBlocks = 0;
 function scheduleLive() {
   if (!liveFrame) liveFrame = requestAnimationFrame(() => { liveFrame = 0; paintLive(); });
 }
@@ -423,22 +422,36 @@ function paintLive() {
   const streaming = isStreaming(lec.id, sid);
   const nearBottom = el.lecture.scrollHeight - el.lecture.scrollTop - el.lecture.clientHeight < 80;
 
+  // #segBlocks is a live region: keep finished blocks and only append new ones, so a screen
+  // reader reads each block once. Start over only when the shown teaching changes.
   const blocks = shown?.blocks ?? [];
-  // Only blocks finished since the last paint get the entrance animation.
-  const fresh = blocksEl.dataset.sid === sid ? paintedBlocks : blocks.length;
-  const nodes = blocks.map((b, i) => blockNode(b.kind, b.text, streaming && i >= fresh));
+  const src = shown?.src ?? null;
+  let animate = streaming; // only blocks finished while you watch get the entrance animation
+  if (blocksEl._src !== src || (blocksEl._count ?? 0) > blocks.length) {
+    blocksEl.replaceChildren();
+    blocksEl._src = src;
+    blocksEl._count = 0;
+    animate = false;
+  }
+  blocksEl._live?.remove();
+  blocksEl._live = null;
+  for (let i = blocksEl._count; i < blocks.length; i++) blocksEl.append(blockNode(blocks[i].kind, blocks[i].text, animate));
+  blocksEl._count = blocks.length;
   const live = shown?.live;
   if (live) {
-    if (live.kind === "say") nodes.push(blockNode("say", live.text, false));
-    else nodes.push(Object.assign(document.createElement("div"), { className: "blk-writing", textContent: live.kind === "check" ? "Writing a question…" : "Writing on the board…" }));
+    // The block being written is hidden from screen readers until it is finished.
+    const node = live.kind === "say"
+      ? blockNode("say", live.text, false)
+      : Object.assign(document.createElement("div"), { className: "blk-writing", textContent: live.kind === "check" ? "Writing a question…" : "Writing on the board…" });
+    node.setAttribute("aria-hidden", "true");
+    blocksEl.append(node);
+    blocksEl._live = node;
   }
-  blocksEl.replaceChildren(...nodes);
-  blocksEl.dataset.sid = sid;
-  paintedBlocks = blocks.length;
 
   const play = $("segPlay");
   const redo = $("segRedo");
   const status = $("segStatus");
+  const focused = document.activeElement;
   play.textContent = streaming ? "Pause" : shown?.status === "paused" ? "Resume" : "Teach";
   play.hidden = !streaming && shown?.status === "saved";
   redo.hidden = streaming || shown?.status !== "saved";
@@ -447,6 +460,9 @@ function paintLive() {
     streaming ? "Teaching…" :
     shown?.status === "paused" ? "Paused. Resume starts this segment again." :
     shown?.status === "error" ? `Could not teach this segment: ${shown.error}` : "";
+  // Keep keyboard focus when the button it is on hides.
+  if (focused === play && play.hidden && !redo.hidden) redo.focus();
+  else if (focused === redo && redo.hidden && !play.hidden) play.focus();
   if (nearBottom && streaming) el.lecture.scrollTop = el.lecture.scrollHeight;
 }
 
@@ -500,6 +516,9 @@ async function deliver(sid) {
         else if (evt.t === "end") { d.blocks.push(evt.block); d.live = null; }
         else if (evt.t === "done") {
           if (state.lecture?.id === lec.id) state.lecture.delivered = { ...state.lecture.delivered, [sid]: evt.delivery };
+          // The saved blocks are the ones already on screen: keep them rather than repaint.
+          const shownEl = $("segBlocks");
+          if (shownEl?._src === d) shownEl._src = evt.delivery;
           if (state.delivery === d) state.delivery = null;
         } else if (evt.t === "error") throw new Error(evt.message);
         if (state.delivery === d) scheduleLive();
@@ -571,15 +590,33 @@ function renderDialog() {
   );
 }
 
+// One save at a time. Clicks made during a save collapse into the newest set, sent next,
+// so the last click is what the server keeps.
+let familiesBusy = false;
+let familiesNext = null;
 async function setFamilies(courseId) {
-  const families = [...el.familyList.querySelectorAll("input:checked")].map((x) => x.value);
+  familiesNext = { courseId, families: [...el.familyList.querySelectorAll("input:checked")].map((x) => x.value) };
+  if (familiesBusy) return;
+  familiesBusy = true;
+  try {
+    while (familiesNext) {
+      const job = familiesNext;
+      familiesNext = null;
+      await saveFamilies(job.courseId, job.families);
+    }
+  } finally {
+    familiesBusy = false;
+  }
+}
+
+async function saveFamilies(courseId, families) {
   try {
     const { course } = await api(`/api/courses/${encodeURIComponent(courseId)}`, { method: "PATCH", json: { families } });
     state.courses = state.courses.map((x) => (x.id === course.id ? course : x));
-    setDlgMsg("Teaching style saved. It applies to segments taught from now on.");
+    if (!familiesNext) setDlgMsg("Teaching style saved. It applies to segments taught from now on.");
   } catch (e) {
     setDlgMsg(e.message, true);
-    renderDialog();
+    if (!familiesNext) renderDialog(); // a newer click is waiting to be sent: keep its boxes
   }
 }
 
@@ -667,11 +704,14 @@ async function moveToSegment(segmentId) {
       json: { current: segmentId },
     });
     if (state.lecture?.id === lecture.id) state.lecture = lecture;
+    // Teach may have been pressed on the old segment while this move was in flight.
+    if (state.delivery && state.delivery.sid !== state.lecture?.current) stopDelivery();
     render();
     // render() rebuilt the list, so put keyboard focus back on the segment just chosen.
     el.segments.querySelector(`[data-id="${CSS.escape(segmentId)}"]`)?.focus();
   } catch (e) {
     showBanner(`Could not move to that segment: ${e.message}`);
+    paintLive();
   }
 }
 
@@ -722,6 +762,8 @@ async function selectMaterial(id) {
 async function createCourse(name) {
   try {
     const { course } = await api("/api/courses", { method: "POST", json: { name } });
+    stopDelivery();
+    state.lecture = null; // the new course becomes the active one
     await refresh();
     state.activeId = course.id;
     resetChatContext();
