@@ -19,19 +19,19 @@ export type BlockEvent =
   | { t: "delta"; text: string }
   | { t: "end"; block: Block };
 
-const MARKER = /^::(board|say|check)[ \t]*$/;
+/** A marker at the start of a line: `::board`, `::say` or `::check`, then a line end or a space. */
+const MARKER = /^::(board|say|check)(?=[ \t]|$)/;
 const MARKERS = ["::board", "::say", "::check"];
 
-/** Could this unfinished line still turn into a marker? */
-const maybeMarker = (line: string) => MARKERS.some((m) => m.startsWith(line.trimEnd()) || line.startsWith(m));
-
 /**
- * Splits a model's reply into blocks. A marker is a line of its own: `::board`, `::say` or
- * `::check`. Text before the first marker is narration. Markers may be split across chunks.
- * Empty blocks are dropped.
+ * Splits a model's reply into blocks. A marker starts a line: `::board`, `::say` or
+ * `::check`, alone or followed by the block's first text (`::board $x=1$`). Text before the
+ * first marker is narration. Markers may be split across chunks. Empty blocks are dropped.
  */
 export class SegmentParser {
   private line = "";
+  /** True while `line` is the start of a line, so it may still be a marker. */
+  private lineStart = true;
   private kind: BlockKind | null = null;
   private text = "";
   private started = false;
@@ -40,22 +40,28 @@ export class SegmentParser {
   push(chunk: string): BlockEvent[] {
     const out: BlockEvent[] = [];
     this.line += chunk.replace(/\r/g, "");
-    let nl: number;
-    while ((nl = this.line.indexOf("\n")) >= 0) {
-      const line = this.line.slice(0, nl);
-      this.line = this.line.slice(nl + 1);
-      const m = MARKER.exec(line);
-      if (m) {
+    while (this.line) {
+      const nl = this.line.indexOf("\n");
+      if (!this.lineStart) {
+        // Mid-line: everything up to the line end is content.
+        const upto = nl < 0 ? this.line.length : nl + 1;
+        this.append(this.line.slice(0, upto), out);
+        this.line = this.line.slice(upto);
+        this.lineStart = nl >= 0;
+        continue;
+      }
+      const head = nl < 0 ? this.line : this.line.slice(0, nl);
+      const m = MARKER.exec(head);
+      if (m && (nl >= 0 || head.length > m[0].length)) {
+        // A whole marker: open its block; any text after it on the line is content.
         this.close(out);
         this.kind = m[1] as BlockKind;
-      } else {
-        this.append(line + "\n", out);
+        this.line = this.line.slice(m[0].length).replace(/^[ \t]+/, "");
+        this.lineStart = false;
+        continue;
       }
-    }
-    // Stream the unfinished line too, unless it may still become a marker.
-    if (this.line && !maybeMarker(this.line)) {
-      this.append(this.line, out);
-      this.line = "";
+      if (nl < 0 && MARKERS.some((mk) => mk.startsWith(head))) break; // may still become a marker
+      this.lineStart = false;
     }
     return out;
   }
@@ -63,11 +69,12 @@ export class SegmentParser {
   end(): BlockEvent[] {
     const out: BlockEvent[] = [];
     if (this.line) {
-      if (MARKER.test(this.line)) this.close(out); // a trailing marker opens nothing
-      else this.append(this.line, out);
+      // Only a possible marker is left unread. A trailing marker opens nothing.
+      if (!MARKERS.includes(this.line)) this.append(this.line, out);
       this.line = "";
     }
     this.close(out);
+    this.lineStart = true;
     return out;
   }
 

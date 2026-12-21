@@ -60,9 +60,36 @@ test("streams narration before its line ends, but never a half marker", () => {
   assert.ok(!deltas.some((d) => d.includes("::")));
 });
 
-test("treats untagged text as narration and keeps markers only on their own line", () => {
-  const { blocks } = parse(["Plain text with ::board inside.\n::board extra\nstill board?\n"]);
-  assert.deepEqual(blocks, [{ kind: "say", text: "Plain text with ::board inside.\n::board extra\nstill board?" }]);
+test("treats untagged text as narration; a marker counts only at the start of a line", () => {
+  const { blocks } = parse(["Plain text with ::board inside.\n::boardroom talk\n"]);
+  assert.deepEqual(blocks, [{ kind: "say", text: "Plain text with ::board inside.\n::boardroom talk" }]);
+});
+
+test("a marker may carry its first line of text", () => {
+  const reply = "::board $x=1$\nmore\n::say Next we look.\n::check   Why?";
+  const whole = parse([reply]).blocks;
+  assert.deepEqual(whole, [
+    { kind: "board", text: "$x=1$\nmore" },
+    { kind: "say", text: "Next we look." },
+    { kind: "check", text: "Why?" },
+  ]);
+  for (let size = 1; size <= 7; size++) {
+    const chunks: string[] = [];
+    for (let i = 0; i < reply.length; i += size) chunks.push(reply.slice(i, i + size));
+    assert.deepEqual(parse(chunks).blocks, whole, `chunk size ${size}`);
+  }
+});
+
+test("streams a marker's inline text before its line ends", () => {
+  const { events } = parse(["::say A long", " sentence"]);
+  const deltas = events.filter((e) => e.t === "delta").map((e) => (e as { text: string }).text);
+  assert.deepEqual(deltas.slice(0, 2), ["A long", " sentence"]);
+});
+
+test("text that continues a streamed line is never read as a marker", () => {
+  const split = parse(["::say\nThe operator is ", "::board\n", "x\n"]).blocks;
+  assert.deepEqual(split, parse(["::say\nThe operator is ::board\nx\n"]).blocks);
+  assert.deepEqual(split, [{ kind: "say", text: "The operator is ::board\nx" }]);
 });
 
 test("drops empty blocks and a trailing marker; handles CRLF", () => {
@@ -148,7 +175,9 @@ test("courses keep their subject families", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wb-fam-"));
   try {
     const lib = new Library(dir);
-    const c = await lib.create("Analysis", ["proof-maths", "bogus"]);
+    await assert.rejects(lib.create("Analysis", ["proof-maths", "bogus"]), LibraryError);
+    assert.deepEqual((await lib.create("Bare")).families, []);
+    const c = await lib.create("Analysis", ["proof-maths"]);
     assert.deepEqual(c.families, ["proof-maths"]);
     assert.deepEqual((await lib.setFamilies(c.id, ["sciences", "computing"])).families, ["sciences", "computing"]);
     assert.deepEqual((await lib.get(c.id))!.families, ["sciences", "computing"]);

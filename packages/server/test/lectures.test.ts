@@ -208,3 +208,14 @@ test("unknown lectures and segments are 404", async () => {
   assert.equal((await call("GET", `${L}/${id}/segments/s1/deliver`)).status, 404);
   assert.equal((await call("POST", `${L}/${id}/segments/s1/deliver/x`)).status, 404);
 });
+
+test("creating a course rejects unknown families; any course id can be patched", async () => {
+  assert.equal((await call("POST", "/api/courses", { name: "Select", families: ["astrology"] })).status, 400);
+  const made = await call("POST", "/api/courses", { name: "Select", families: ["computing"] });
+  assert.equal(made.status, 201);
+  assert.equal(made.json.course.id, "select");
+  assert.deepEqual(made.json.course.families, ["computing"]);
+  const patched = await call("PATCH", "/api/courses/select", { families: ["sciences"] });
+  assert.equal(patched.status, 200);
+  assert.deepEqual(patched.json.course.families, ["sciences"]);
+});

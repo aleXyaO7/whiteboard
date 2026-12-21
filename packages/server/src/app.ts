@@ -218,7 +218,7 @@ export function createApp(opts: AppOptions = {}): Server {
         await library.setActiveCourse(id);
         return sendJson(res, 200, await overview());
       }
-      if (req.method === "PATCH" && a && a !== "select" && !b) {
+      if (req.method === "PATCH" && a && !b) {
         const course = await library.setFamilies(a, (await readJson(req)).families);
         return sendJson(res, 200, { course: await courseView(course) });
       }
