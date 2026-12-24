@@ -54,6 +54,7 @@ Not there yet: the student cannot interrupt a segment or answer its check-in, th
 ### 6. Adapting the lecture
 - After an interruption, let the model revise the remaining plan: insert an extra example or a prerequisite recap, re-explain differently, or skip segments the student already understands.
 - Keep the revised plan visible so the student sees what changed.
+- Track what the student has shown they can do: save check-in answers, keep a level per idea, re-ask weak ideas in later segments, and end a chapter with a mixed review (modelled on Jane Street's `socratic-tutor` skill; see `docs/teaching-style-sources.md`).
 
 ### 7. Housekeeping
 - OCR for scanned PDFs.

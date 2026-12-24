@@ -80,5 +80,6 @@ test("system prompt asks for LaTeX with $ and $$ delimiters", async () => {
     .map((e) => e.text)
     .join("");
   assert.match(system, /LaTeX/);
+  assert.match(system, /just tell me/); // tutoring rules reach the chat
   assert.match(system, /\$\$/);
 });

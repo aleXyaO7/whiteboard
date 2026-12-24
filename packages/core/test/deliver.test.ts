@@ -13,6 +13,7 @@ import {
   SegmentParser,
   slicePages,
   styleInstructions,
+  tutorInstructions,
   type BlockEvent,
   type LLMProvider,
 } from "../src/index.js";
@@ -135,6 +136,19 @@ test("styleInstructions: core rules always, family rules only when tagged", () =
   assert.match(core, /Start with the question/);
   assert.doesNotMatch(core, /For sciences/);
   assert.match(styleInstructions(["sciences"]), /For sciences:/);
+});
+
+test("the delivery prompt says how to write the check question", () => {
+  const [system] = deliverMessages({ lectureTitle: "D", chapterTitle: "C", segments: segs, index: 1, material: "" });
+  assert.match(system!.content, /For the ::check question:/);
+  assert.match(system!.content, /no hint/);
+});
+
+test("tutorInstructions: answers direct questions, guides practice, and keeps a way out", () => {
+  const t = tutorInstructions();
+  assert.match(t, /direct question/);
+  assert.match(t, /one question at a time/i);
+  assert.match(t, /just tell me/);
 });
 
 test("normalizeFamilies drops unknown ids and duplicates", () => {

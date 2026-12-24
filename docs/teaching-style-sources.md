@@ -129,6 +129,25 @@ and Karpicke, 2006); Dunlosky et al., "Improving students' learning with
 effective learning techniques" (2013); active learning (Freeman et al.,
 PNAS 2014); Pólya, *How to Solve It*.
 
+## Tutoring skills
+
+- **Jane Street, `socratic-tutor`** (`janestreet/agent_skills`, MIT; read
+  2026-12-24 at commit `45a7e47`). A prompt for running a tutoring session,
+  not a study: it gives no evidence that it works, so treat its thresholds
+  as design choices.
+  - It places the student with 3-5 diagnostic questions, tracks each
+    subskill from 0 to 5, teaches by one question at a time, re-tests old
+    subskills, and ends with a mixed assessment.
+  - Taken into our rules, in our own words: how to write a check question,
+    one question per message, narrower questions after a wrong answer, an
+    explanation after two or three failed tries, strict marking, and "just
+    tell me".
+  - Not taken: withholding exposition. The skill teaches mainly by asking;
+    whiteboard lectures, and the skill itself says to answer one-off
+    questions normally.
+  - For later: the skill map and spaced review need saved check-in answers
+    (see `ROADMAP.md`, item 6).
+
 ## Lecture vs. tutor
 
 Most of the research above is about tutoring: dialogue around a problem
@@ -172,5 +191,6 @@ interruptions and check-ins.
 - Kestin et al. 2025: https://pmc.ncbi.nlm.nih.gov/articles/PMC12179260/
 - LearnLM-Tutor: https://arxiv.org/abs/2407.12687
 - LearnLM: https://arxiv.org/abs/2412.16429
+- Jane Street socratic-tutor: https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md
 - UK classroom RCT: https://arxiv.org/abs/2512.23633
 - Bastani et al. 2025 (PNAS, doi 10.1073/pnas.2422633122): https://papers.ssrn.com/abstract=4895486
