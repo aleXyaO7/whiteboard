@@ -218,7 +218,7 @@ Two lecturers in different fields (Blight, history; Kagan, philosophy).
   categories, then judge.
 - Hedge where scholars disagree; show how an idea developed over time.
 
-## Interaction rules (from AI-tutor research)
+## Interaction rules (from AI-tutor research and a tutoring skill)
 
 These come from Google's LearnLM-Tutor rubric and automatic evaluation
 criteria (arXiv 2407.12687), LearnLM (arXiv 2412.16429), and the
@@ -226,6 +226,11 @@ guardrail findings of Bastani et al. (PNAS 2025) and Kestin et al.
 (Scientific Reports 2025). Only part of the LearnLM-Tutor paper was read
 verbatim; the evaluation-criteria wording is from a summary and should be
 checked against the paper before use.
+
+Rules 10-15 come from Jane Street's `socratic-tutor` skill (MIT), which is
+a practitioner's prompt rather than research. In code, rule 10 is
+`CHECK_RULES` (lecture prompt) and the tutoring rules are `TUTOR_RULES`
+(chat prompt), both in `packages/core/src/teaching/style.ts`.
 
 They apply when the student answers a check-in, asks a question,
 interrupts, or is stuck.
@@ -251,6 +256,21 @@ interrupts, or is stuck.
 9. **Ground answers in the material.** Accuracy in the Kestin study came
    from instructor-written solutions in the prompt; whiteboard's
    equivalent is the chapter text the planner already sends.
+10. **Write check questions that need thought.** Ask one question and
+    stop, with no hint after it. Have the student predict, explain why,
+    find the flaw in a plausible wrong claim, apply the idea to a new
+    case, or connect two ideas.
+11. **Answer direct questions directly.** Switch to questioning only when
+    the student wants to be taught or tested, or is working something out.
+12. **Find the starting level first.** Ask a few questions, easy to hard,
+    before teaching a topic from scratch.
+13. **Narrow the question after a wrong answer.** Ask something that
+    exposes the error. After two or three failed tries, explain briefly
+    and test the idea again from another angle.
+14. **Mark strictly.** Partly right is not right. Do not credit an insight
+    the student did not express, and do not flatter.
+15. **Test right answers too.** Sometimes ask the student to defend one,
+    and return later to ideas they found hard.
 
 ## Habits that do not carry over to text
 

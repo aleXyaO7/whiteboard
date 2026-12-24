@@ -24,6 +24,7 @@ import {
   LibraryError,
   PlanError,
   routeChapters,
+  tutorInstructions,
   type ContextSource,
   type CourseMeta,
   type Env,
@@ -443,7 +444,8 @@ export function createApp(opts: AppOptions = {}): Server {
     let system =
       "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n" +
       "Format replies in Markdown. Write all math in LaTeX: $...$ inline, $$...$$ on its own line for displayed equations. " +
-      "Show working step by step, one displayed equation per step. Never put math in code blocks.\n";
+      "Show working step by step, one displayed equation per step. Never put math in code blocks.\n\n" +
+      tutorInstructions();
     if (course && ctx) {
       const toc = sources
         .map(({ label, source }) => {

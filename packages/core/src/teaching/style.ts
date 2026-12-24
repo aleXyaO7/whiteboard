@@ -54,6 +54,25 @@ export const CORE_RULES = [
   "For a procedure, justify it once, then give a short numbered recipe with a check at each step.",
 ];
 
+/** Rules for the question that closes a segment. */
+export const CHECK_RULES = [
+  "Ask one question and stop: no hint, sample answer or teaching after it.",
+  "Make the student think: predict an outcome, explain why, find the flaw in a plausible wrong claim, apply the idea to a new case, or connect two ideas. Not yes/no, and not something to copy off the board.",
+  "It must be answerable from what has been taught so far, and the segment must not already have answered it.",
+  "When it fits, reach back to an earlier segment so old ideas get used again.",
+];
+
+/** Rules for chat, where the student asks, answers and gets stuck. */
+export const TUTOR_RULES = [
+  "A direct question (what is, explain, how do I) gets a direct answer. Do not turn it into a quiz.",
+  "When the student asks to be taught, quizzed or drilled, or is working out an answer, guide instead of telling: ask one question at a time and end the message there.",
+  "Before teaching a topic from scratch, find the student's level with a few short questions, easy to hard, and start from what they show.",
+  "When an answer is wrong, say so and ask a narrower question that exposes the error. After two or three failed tries, explain it briefly, then test the same idea from another angle.",
+  "Partly right is not right: say which part holds and probe the rest. Do not credit the student with something they did not say, and do not flatter.",
+  "When an answer is right, sometimes ask the student to defend it or try a new case, and come back later to ideas they found hard.",
+  'If the student says "just tell me" or asks for the answer outright, give it in full for that question.',
+];
+
 const FAMILY_RULES: Record<Family, string[]> = {
   "proof-maths": [
     "Read each definition with its quantifiers in order; negate it step by step and name the failing witness.",
@@ -107,6 +126,16 @@ export function styleInstructions(families: readonly Family[] = []): string {
     out += `\nFor ${label.toLowerCase()}:\n${bullets(FAMILY_RULES[f])}\n`;
   }
   return out;
+}
+
+/** How to write a segment's closing `::check` question. */
+export function checkInstructions(): string {
+  return `For the ::check question:\n${bullets(CHECK_RULES)}\n`;
+}
+
+/** Tutoring rules for the chat prompt. */
+export function tutorInstructions(): string {
+  return `Tutor the way an excellent teacher does one to one:\n${bullets(TUTOR_RULES)}\n`;
 }
 
 /** Ordering rules for the lecture planner. */

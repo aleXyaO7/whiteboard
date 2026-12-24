@@ -1,5 +1,5 @@
 import type { LLMProvider, Message } from "../llm/types.js";
-import { styleInstructions, type Family } from "../teaching/style.js";
+import { checkInstructions, styleInstructions, type Family } from "../teaching/style.js";
 import type { Segment } from "./plan.js";
 
 /** What a delivered segment is made of. All text is Markdown + LaTeX. */
@@ -137,7 +137,7 @@ export function deliverMessages(input: DeliverInput): Message[] {
     "$$...$$ for displayed equations. Never put math in code blocks. Do not use headings.\n" +
     "Teach only this segment's goal from its pages; do not repeat earlier segments or run ahead. " +
     "Ground everything in the material and cite pages like [p81]. About 400 to 900 words.\n\n" +
-    styleInstructions(input.families ?? []);
+    `${styleInstructions(input.families ?? [])}\n${checkInstructions()}`;
 
   const outline = input.segments
     .map((s, i) => `${i + 1}. ${s.title}${i === input.index ? "   <- this segment" : ""}`)
