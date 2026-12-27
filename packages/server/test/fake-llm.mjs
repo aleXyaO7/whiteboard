@@ -24,7 +24,25 @@ export default {
           return;
         }
         const user = req.messages.find((m) => m.role === "user")?.content ?? "";
+        const lastMsg = req.messages.at(-1)?.content ?? "";
+        const note = /^\[The student wrote on the board\]\n(.*)/m.exec(lastMsg)?.[1];
+        if (note !== undefined && req.messages.at(-1)?.role === "user") {
+          // A reply to the student: echoes the note, how many turns it saw, and any earlier notes.
+          const earlier = /student wrote this on the board earlier[^\n]*\n- (.+)/.exec(user)?.[1] ?? "none";
+          yield `::say\nReplying to ${note} (turns ${req.messages.length}, earlier notes: ${earlier}; answering check: ${/answers your check-in/.test(lastMsg)}).\n::board\n$$y$$\n`;
+          return;
+        }
         if (/Mute/.test(user)) return;
+        if (/chapter: Long/.test(user)) {
+          // Enough to fill the board and scroll it: narration, then the board item it leads into.
+          for (let i = 1; i <= 10; i++) {
+            yield `::say\nNow part ${i} of the argument. ${"We keep going with a few more words to say. ".repeat(3)}So here is the next relation.\n`;
+            if (i === 3) yield '::plot\n{"xmin":-2,"xmax":3,"caption":"A parabola","curves":[{"f":"x^2","label":"f"}]}\n';
+            else yield `::board\n$$a_${i} = \\frac{${i}}{2}$$\n`;
+          }
+          yield "::check\nWhy does this hold?\n";
+          return;
+        }
         const title = /Teach segment \d+: (.+?) \(pages/.exec(user)?.[1] ?? "?";
         yield `::say\nTeaching ${title}${/quantifiers/.test(system) ? " with proof rules" : ""}.\n::bo`;
         if (/Dies/.test(user)) throw new Error("stream broke");

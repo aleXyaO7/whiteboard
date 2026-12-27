@@ -27,6 +27,8 @@ export interface Graph {
   xmax: number;
   ymin?: number;
   ymax?: number;
+  /** Shown under the figure. */
+  caption?: string;
   curves: GraphCurve[];
   points: GraphPoint[];
   segments: GraphSegment[];
@@ -53,6 +55,8 @@ export function sanitizeGraph(raw: unknown): Graph | null {
   const g = raw as Record<string, unknown>;
   if (!num(g.xmin) || !num(g.xmax) || g.xmax <= g.xmin) return null;
   const out: Graph = { xmin: g.xmin, xmax: g.xmax, curves: [], points: [], segments: [] };
+  const caption = str(g.caption, 120);
+  if (caption) out.caption = caption;
   if (num(g.ymin) && num(g.ymax) && g.ymax > g.ymin) {
     out.ymin = g.ymin;
     out.ymax = g.ymax;

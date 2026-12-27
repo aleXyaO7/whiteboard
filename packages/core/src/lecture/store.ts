@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { LectureBlock } from "./blocks.js";
 import type { Block } from "./deliver.js";
 import type { PlanDraft, Segment } from "./plan.js";
 
@@ -25,6 +26,8 @@ export interface LecturePlan {
   current: string;
   /** Taught segments by id, replayed instead of asking the model again. */
   delivered?: Record<string, Delivery>;
+  /** A lecture from the /lecture command: the finished board, played back as it was written. */
+  live?: { prompt: string; blocks: LectureBlock[] };
   createdAt: string;
   updatedAt: string;
 }
@@ -40,7 +43,17 @@ export interface LectureSummary {
   source: LectureSource;
   segments: number;
   current: string;
+  /** From the /lecture command, not a planned chapter. */
+  live?: boolean;
+  /** What makes two lectures "the same one": the chapter, or the wording of a /lecture request. */
+  key: string;
   createdAt: string;
+}
+
+/** One lecture is kept per key: a chapter (`ref:<material>:<chapter>`) or a /lecture request (`live:<words>`). */
+export function lectureKey(plan: Pick<LecturePlan, "live" | "source">): string {
+  if (!plan.live) return `ref:${plan.source.ref}`;
+  return "live:" + plan.live.prompt.slice(0, 200).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 export class LectureError extends Error {
@@ -103,6 +116,76 @@ export class LectureStore {
       updatedAt: now,
     };
     await this.write(plan);
+    await this.replaceOthers(plan);
+    return plan;
+  }
+
+  /** The lecture to keep out of several with one key: the one taught the furthest, then the newest. */
+  private static best(plans: LecturePlan[]): LecturePlan {
+    const taught = (p: LecturePlan) => Object.keys(p.delivered ?? {}).length;
+    return [...plans].sort((a, b) => taught(b) - taught(a) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0]!;
+  }
+
+  /** Puts a lecture aside in `.lectures/replaced/` (not deleted) so it no longer shows up. */
+  async supersede(id: string): Promise<void> {
+    if (!ID.test(id)) return;
+    const dir = join(this.dir, "replaced");
+    await mkdir(dir, { recursive: true });
+    await rename(this.file(id), join(dir, `${id}.json`)).catch(() => {});
+  }
+
+  /** Several lectures of one chapter or request (older versions of the app made one per click): keeps one. */
+  private async dedupe(plans: LecturePlan[]): Promise<LecturePlan[]> {
+    const groups = new Map<string, LecturePlan[]>();
+    for (const p of plans) groups.set(lectureKey(p), [...(groups.get(lectureKey(p)) ?? []), p]);
+    const keep: LecturePlan[] = [];
+    for (const group of groups.values()) {
+      const best = LectureStore.best(group);
+      keep.push(best);
+      for (const p of group) if (p !== best) await this.supersede(p.id);
+    }
+    return keep;
+  }
+
+  /** The saved lecture for this key, if any. */
+  async findByKey(key: string): Promise<LecturePlan | null> {
+    const names = await readdir(this.dir).catch(() => [] as string[]);
+    const plans = (
+      await Promise.all(names.filter((n) => n.endsWith(".json") && ID.test(n.slice(0, -5))).map((n) => this.get(n.slice(0, -5)).catch(() => null)))
+    ).filter((p): p is LecturePlan => p !== null && lectureKey(p) === key);
+    return plans.length ? LectureStore.best(plans) : null;
+  }
+
+  /** Writes a new lecture and sets aside the older ones with its key: regenerating replaces. */
+  private async replaceOthers(plan: LecturePlan): Promise<void> {
+    const key = lectureKey(plan);
+    const names = await readdir(this.dir).catch(() => [] as string[]);
+    for (const n of names) {
+      const id = n.slice(0, -5);
+      if (!n.endsWith(".json") || !ID.test(id) || id === plan.id) continue;
+      const other = await this.get(id).catch(() => null);
+      if (other && lectureKey(other) === key) await this.supersede(id);
+    }
+  }
+
+  /** Saves a finished /lecture board so it can be played back later. */
+  async createLive(courseId: string, prompt: string, blocks: LectureBlock[]): Promise<LecturePlan> {
+    const now = new Date().toISOString();
+    const first = blocks.find((b) => b.kind === "title" && b.body.trim());
+    const title = (first && first.kind === "title" ? first.body : prompt).replace(/\s+/g, " ").trim().slice(0, 120) || "Lecture";
+    const plan: LecturePlan = {
+      id: `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
+      courseId,
+      title,
+      source: { ref: "live", material: "", chapterTitle: prompt.slice(0, 200), startPage: 0, endPage: 0 },
+      segments: [{ id: "s1", title, goal: prompt.slice(0, 200), pages: { start: 0, end: 0 }, board: [] }],
+      current: "s1",
+      live: { prompt, blocks },
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.write(plan);
+    await this.replaceOthers(plan);
     return plan;
   }
 
@@ -124,10 +207,10 @@ export class LectureStore {
         .filter((n) => n.endsWith(".json") && ID.test(n.slice(0, -5)))
         .map((n) => this.get(n.slice(0, -5)).catch(() => null)),
     );
-    return plans
-      .filter((p): p is LecturePlan => p !== null)
+    const all = plans.filter((p): p is LecturePlan => p !== null);
+    return (await this.dedupe(all))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-      .map(({ id, title, source, segments, current, createdAt }) => ({ id, title, source, segments: segments.length, current, createdAt }));
+      .map((p) => ({ id: p.id, title: p.title, source: p.source, segments: p.segments.length, current: p.current, ...(p.live ? { live: true } : {}), key: lectureKey(p), createdAt: p.createdAt }));
   }
 
   async setCurrent(id: string, segmentId: string): Promise<LecturePlan> {

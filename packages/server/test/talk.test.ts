@@ -61,6 +61,44 @@ test("validates input", async () => {
   assert.equal((await lecture({ prompt: "x", courseId: "nope" })).r.status, 404);
 });
 
-test("serves the board script", async () => {
-  assert.equal((await fetch(`${base}/lecture.js`)).status, 200);
+test("serves every script and stylesheet the page imports", async () => {
+  const html = await (await fetch(`${base}/`)).text();
+  const files = new Set(["/app.js", "/style.css"]);
+  for (const m of html.matchAll(/(?:href|src)="(\/[^"]+)"/g)) files.add(m[1]!);
+  // Modules app.js and the board import by absolute path.
+  for (const f of (await (await fetch(`${base}/app.js`)).text()).matchAll(/from "(\/[^"]+)"/g)) files.add(f[1]!);
+  for (const f of (await (await fetch(`${base}/whiteboard.js`)).text()).matchAll(/from "(\/[^"]+)"/g)) files.add(f[1]!);
+  assert.ok(files.has("/whiteboard.js") && files.has("/latex-input.js") && files.has("/lecture.js"));
+  for (const f of files) assert.equal((await fetch(`${base}${f}`)).status, 200, f);
+});
+
+test("a finished /lecture of a course is saved and can be listed and fetched for playback", async () => {
+  const { lines, blocks } = await lecture({ prompt: "saved lecture one", courseId: "algebra" });
+  const id = lines.at(-1).saved as string;
+  assert.ok(id, "done event names the saved lecture");
+  const list = await (await fetch(`${base}/api/courses/algebra/lectures`)).json();
+  const entry = list.lectures.find((l: any) => l.id === id);
+  assert.equal(entry.live, true);
+  assert.equal(entry.title, blocks[0].body);
+  const { lecture: got } = await (await fetch(`${base}/api/courses/algebra/lectures/${id}`)).json();
+  assert.deepEqual(got.live.blocks, blocks);
+});
+
+test("a /lecture without a course is not saved", async () => {
+  const { lines } = await lecture({ prompt: "chapter 3 of the book" });
+  assert.equal(lines.at(-1).t, "done");
+  assert.equal(lines.at(-1).saved, undefined);
+});
+
+test("asking for the same /lecture again returns the saved one; regenerate replaces it", async () => {
+  const first = await lecture({ prompt: "Quadratics, again", courseId: "algebra" });
+  const again = await lecture({ prompt: "quadratics again!", courseId: "algebra" });
+  assert.equal(again.r.headers.get("x-existing"), first.lines.at(-1).saved);
+  assert.deepEqual(again.blocks, []);
+  const fresh = await lecture({ prompt: "quadratics again", courseId: "algebra", regenerate: true });
+  const newId = fresh.lines.at(-1).saved;
+  assert.notEqual(newId, first.lines.at(-1).saved);
+  const { lectures } = await (await fetch(`${base}/api/courses/algebra/lectures`)).json();
+  const same = lectures.filter((l: any) => l.key === "live:quadratics again");
+  assert.deepEqual(same.map((l: any) => l.id), [newId]);
 });

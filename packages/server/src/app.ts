@@ -12,6 +12,8 @@ import {
   capAtPage,
   createProvider,
   deliverSegment,
+  respondToStudent,
+  type Block,
   FAMILIES,
   generatePlan,
   SegmentParser,
@@ -20,6 +22,8 @@ import {
   hasExplicitRef,
   LECTURE_FORMAT,
   LectureParser,
+  lectureKey,
+  type LectureBlock,
   Library,
   LectureError,
   LectureStore,
@@ -50,6 +54,9 @@ const REF = /^[\w.-]+:\d+$/;
 /** Chapter text sent to the model when planning a lecture. */
 const MAX_PLAN_CHARS = 120_000;
 /** Page text sent to the model when teaching one segment. */
+/** Longest note a student may add to the board, and most blocks a /respond request may carry. */
+const MAX_NOTE = 4000;
+const MAX_WRITTEN = 80;
 const MAX_SEGMENT_CHARS = 60_000;
 
 const STATIC: Record<string, [file: string, type: string]> = {
@@ -58,6 +65,9 @@ const STATIC: Record<string, [file: string, type: string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
   "/render.js": ["render.js", "text/javascript; charset=utf-8"],
   "/lecture.js": ["lecture.js", "text/javascript; charset=utf-8"],
+  "/whiteboard.js": ["whiteboard.js", "text/javascript; charset=utf-8"],
+  "/narration.js": ["narration.js", "text/javascript; charset=utf-8"],
+  "/latex-input.js": ["latex-input.js", "text/javascript; charset=utf-8"],
 };
 
 // Browser builds of the rendering libraries, served from node_modules so the page needs no CDN.
@@ -228,7 +238,9 @@ export function createApp(opts: AppOptions = {}): Server {
         return sendJson(res, 200, { course: await courseView(course) });
       }
       if (a && b === "lectures") {
-        if (c && d === "segments" && e && f === "deliver" && req.method === "POST") return deliver(res, a, c, e);
+        if (c && d === "segments" && e && (f === "deliver" || f === "respond") && req.method === "POST") {
+          return deliver(req, res, a, c, e, f === "respond");
+        }
         if (e || f) throw new HttpError(404, "Not found");
         return lectures(req, res, a, c, d);
       }
@@ -253,8 +265,15 @@ export function createApp(opts: AppOptions = {}): Server {
 
     if (!id && req.method === "GET") return sendJson(res, 200, { lectures: await store.list() });
     if (!id && req.method === "POST") {
-      const ref = (await readJson(req)).ref;
+      const body = await readJson(req);
+      const ref = body.ref;
+      const regenerate = body.regenerate;
       if (typeof ref !== "string" || !REF.test(ref)) throw new HttpError(400, "Send a chapter ref like <textbook>:<chapter>");
+      // One lecture per chapter: asking again opens the saved one, unless a new one is asked for.
+      if (regenerate !== true) {
+        const existing = await store.findByKey(`ref:${ref}`);
+        if (existing) return sendJson(res, 200, { lecture: existing, existing: true });
+      }
       const [materialId, chapterNum] = ref.split(":") as [string, string];
       const material = course.materials.find((m) => m.id === materialId);
       const source = material ? await library.source(course.id, material.id) : null;
@@ -307,7 +326,32 @@ export function createApp(opts: AppOptions = {}): Server {
    * Streams NDJSON block events (`start`, `delta`, `end`), then `done` once the teaching is
    * saved, or `error`. A stream the student aborts saves nothing.
    */
-  async function deliver(res: ServerResponse, courseId: string, lectureId: string, segmentId: string): Promise<void> {
+  async function deliver(
+    req: IncomingMessage,
+    res: ServerResponse,
+    courseId: string,
+    lectureId: string,
+    segmentId: string,
+    respond: boolean,
+  ): Promise<void> {
+    // /respond: the student wrote `note` on the board after `written` was on it; the model answers
+    // and carries on. The saved teaching is the written blocks, the note, then the reply.
+    let written: Block[] = [];
+    let note = "";
+    if (respond) {
+      const body = await readJson(req);
+      note = typeof body.note === "string" ? body.note.trim().slice(0, MAX_NOTE) : "";
+      if (!note) throw new HttpError(400, "Write something on the board first");
+      const raw: unknown[] = Array.isArray(body.blocks) ? body.blocks : [];
+      if (raw.length > MAX_WRITTEN) throw new HttpError(400, "Too many blocks");
+      written = raw.map((b: any) => {
+        const kind = b?.kind;
+        if (!["say", "board", "check", "plot", "student"].includes(kind) || typeof b.text !== "string" || b.text.length > MAX_NOTE * 4) {
+          throw new HttpError(400, "Bad block");
+        }
+        return { kind, text: b.text } as Block;
+      });
+    }
     const course = await library.get(courseId);
     if (!course) throw new HttpError(404, "No such course");
     const store = new LectureStore(library.courseDir(course.id));
@@ -334,29 +378,42 @@ export function createApp(opts: AppOptions = {}): Server {
     const material = capAtPage(pages, MAX_SEGMENT_CHARS).text;
 
     res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
-    const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
-    const parser = new SegmentParser();
-    try {
-      for await (const evt of deliverSegment(
-        provider,
-        {
-          lectureTitle: lecture.title,
-          chapterTitle: lecture.source.chapterTitle,
-          segments: lecture.segments,
-          index,
-          material,
-          families: course.families,
-        },
-        { signal: ac.signal, parser },
-      )) {
-        emit(evt);
+    // Waits for the socket to drain, so a client that stops reading (the student is looking at
+    // something else) stalls the model instead of letting the server buffer the whole reply.
+    const emit = async (o: unknown) => {
+      if (res.writable && !res.write(JSON.stringify(o) + "\n")) {
+        await new Promise<void>((r) => {
+          res.once("drain", r);
+          res.once("close", r);
+        });
       }
+    };
+    const parser = new SegmentParser();
+    // What the student wrote in other segments, so the model keeps it in mind.
+    const notes = Object.entries(lecture.delivered ?? {})
+      .filter(([id]) => id !== segment.id)
+      .flatMap(([, d]) => d.blocks.filter((b) => b.kind === "student").map((b) => b.text));
+    const input = {
+      lectureTitle: lecture.title,
+      chapterTitle: lecture.source.chapterTitle,
+      segments: lecture.segments,
+      index,
+      material,
+      families: course.families,
+      notes,
+    };
+    try {
+      const events = respond
+        ? respondToStudent(provider, input, written, note, { signal: ac.signal, parser })
+        : deliverSegment(provider, input, { signal: ac.signal, parser });
+      for await (const evt of events) await emit(evt);
       if (ac.signal.aborted) return void res.end();
       if (!parser.blocks.length) throw new Error("The model wrote nothing to teach");
-      const saved = await store.saveDelivery(lecture.id, segment.id, parser.blocks);
-      emit({ t: "done", delivery: saved.delivered![segment.id] });
+      const all = respond ? [...written, { kind: "student" as const, text: note }, ...parser.blocks] : parser.blocks;
+      const saved = await store.saveDelivery(lecture.id, segment.id, all);
+      await emit({ t: "done", delivery: saved.delivered![segment.id] });
     } catch (e) {
-      if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
+      if (!ac.signal.aborted) await emit({ t: "error", message: (e as Error).message });
     }
     res.end();
   }
@@ -448,6 +505,19 @@ export function createApp(opts: AppOptions = {}): Server {
     }
     const course = typeof body.courseId === "string" ? await library.get(body.courseId) : null;
     if (typeof body.courseId === "string" && !course) throw new HttpError(404, "No such course");
+    // One lecture per request: asking for the same thing again plays the saved one, unless a new one is asked for.
+    if (course && body.regenerate !== true) {
+      const existing = await new LectureStore(library.courseDir(course.id)).findByKey(lectureKey({ live: { prompt, blocks: [] }, source: { ref: "live" } as any }));
+      if (existing) {
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-store",
+          "x-existing": existing.id,
+          "x-existing-title": encodeURIComponent(existing.title),
+        });
+        return void res.end(JSON.stringify({ t: "existing", id: existing.id }) + "\n");
+      }
+    }
     const sources = await loadSources(course);
 
     const ac = new AbortController();
@@ -475,7 +545,11 @@ export function createApp(opts: AppOptions = {}): Server {
       "x-context": encodeURIComponent(labelOf(ctx, sources.length > 1)),
     });
     const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
-    const parser = new LectureParser((block) => emit({ t: "block", block }));
+    const made: LectureBlock[] = [];
+    const parser = new LectureParser((block) => {
+      made.push(block);
+      emit({ t: "block", block });
+    });
     try {
       for (const w of ctx?.warnings ?? []) emit({ t: "warning", message: w });
       for await (const text of provider.stream({
@@ -487,7 +561,16 @@ export function createApp(opts: AppOptions = {}): Server {
       }
       parser.end();
       if (parser.dropped) emit({ t: "warning", message: `${parser.dropped} block(s) could not be drawn and were skipped.` });
-      emit({ t: "done" });
+      // A finished lecture of a course is kept with the course, so it can be played back.
+      let saved: string | undefined;
+      if (course && made.length && !ac.signal.aborted) {
+        try {
+          saved = (await new LectureStore(library.courseDir(course.id)).createLive(course.id, prompt, made)).id;
+        } catch (e) {
+          emit({ t: "warning", message: `The lecture could not be saved: ${(e as Error).message}` });
+        }
+      }
+      emit({ t: "done", saved });
     } catch (e) {
       if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
     }

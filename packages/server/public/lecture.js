@@ -123,38 +123,95 @@ export function plan(g) {
 
 const NS = "http://www.w3.org/2000/svg";
 const COLORS = ["#2a5db0", "#c0392b", "#1f7a4d", "#b7791f", "#7b3fa0", "#2a8a9a"];
-const CANCELLED = Symbol("cancelled");
+export const CANCELLED = Symbol("cancelled");
 const LABELS = { definition: "Definition", theorem: "Theorem", proof: "Proof", example: "Example", takeaway: "Key idea", intuition: "Intuition" };
 
 export class Lecture {
-  /** @param paper element that receives blocks  @param scroller element that scrolls */
-  constructor(paper, scroller, { katex = null, cps = 55, onState = () => {} } = {}) {
+  /**
+   * @param paper element that receives blocks  @param scroller element that scrolls
+   * Playback pauses by reasons ("user" only, from the pause button; "away" while another view is shown): it runs only while there are none. onPause(board) is told of changes.
+   */
+  constructor(paper, scroller, { katex = null, cps = 55, onState = () => {}, onPause = () => {} } = {}) {
     this.katex = katex;
     this.paper = paper;
     this.scroller = scroller;
     this.cps = cps; // characters written per second
     this.onState = onState;
+    this.onPause = onPause;
     this.gen = 0;
     this.queue = [];
     this.running = false;
     this.closed = true;
-    this.stick = true;
+    this.fast = false; // finish whatever is being written at once
+    this.rate = 1; // playback speed chosen by the student
+    this.stretch = 1; // >1 slows the writing of the current item to fit the speech it goes with
+    this.reasons = new Set();
+    this.waiters = []; // resolved when playback may continue
+    this.idleWaiters = [];
+    this.skew = 0; // time spent paused, so animations do not jump ahead afterwards
+    this.looking = false; // the student scrolled away from the writing
+    this.expected = 0; // scrollTop we last set ourselves, to tell our scrolling from the student's
     this.caret = Object.assign(document.createElement("span"), { className: "caret" });
+    scroller.style.overflowAnchor = "none";
     scroller.addEventListener("scroll", () => {
-      this.stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+      if (Math.abs(scroller.scrollTop - this.expected) < 2.5) return; // our own slow scroll
+      this.expected = scroller.scrollTop;
+      if (!this.active) return;
+      // Looking at something that was already written: wait until they come back to the writing.
+      // Playback keeps going; the view just stops following until they scroll back.
+      this.looking = !this.frontierVisible();
     });
   }
 
   get busy() { return this.running || this.queue.length > 0 || !this.closed; }
+  /** Something is being or about to be written, so interrupting it means something. */
+  get active() { return this.busy; }
+  get paused() { return this.reasons.size > 0; }
 
-  /** Starts a fresh lecture: stops the old one and clears the board. */
+  pause(reason) {
+    if (this.reasons.has(reason)) return;
+    this.reasons.add(reason);
+    this.onPause(this);
+  }
+
+  resume(reason) {
+    if (!this.reasons.delete(reason)) return;
+    if (!this.reasons.size) this.wake();
+    this.onPause(this);
+  }
+
+  wake() {
+    const w = this.waiters;
+    this.waiters = [];
+    for (const r of w) r();
+  }
+
+  /** Resolves when playback is next idle (nothing running). */
+  whenIdle() {
+    return this.running ? new Promise((r) => this.idleWaiters.push(r)) : Promise.resolve();
+  }
+
+  settled() {
+    const w = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const r of w) r();
+  }
+
+  /** Start of a fresh board: stops the old playback and clears the paper. */
   start() {
     this.gen++;
     this.queue = [];
     this.running = false;
     this.closed = false;
-    this.stick = true;
+    this.fast = false;
+    this.reasons.clear();
+    this.wake();
+    this.settled();
+    this.caret.remove();
     this.paper.replaceChildren();
+    this.scroller.scrollTop = 0;
+    this.expected = 0;
+    this.onPause(this);
     this.onState();
   }
 
@@ -170,7 +227,12 @@ export class Lecture {
     this.queue = [];
     this.running = false;
     this.closed = true;
+    this.fast = false;
+    this.reasons.clear();
+    this.wake();
+    this.settled();
     this.caret.remove();
+    this.onPause(this);
     this.onState();
   }
 
@@ -192,7 +254,7 @@ export class Lecture {
           if (e === CANCELLED) return;
           console.error(e); // a bad block must not stop the lecture
         }
-        await this.sleep(block.kind === "title" || block.kind === "section" ? 600 : 350, gen);
+        await this.sleep(block.kind === "title" || block.kind === "section" || block.kind === "heading" ? 600 : 350, gen);
       }
     } catch (e) {
       if (e !== CANCELLED) throw e;
@@ -200,47 +262,110 @@ export class Lecture {
     }
     if (gen === this.gen) {
       this.running = false;
+      this.settled();
       this.onState();
     }
   }
 
   /* --- timing --- */
 
+  now() { return performance.now() - this.skew; }
+
+  /** Holds here while paused. The time spent is not counted by now(). */
+  async untilRunning(gen) {
+    while (this.paused && !this.fast && gen === this.gen) {
+      const t = performance.now();
+      await new Promise((r) => this.waiters.push(r));
+      this.skew += performance.now() - t;
+    }
+  }
+
   sleep(ms, gen) {
     return new Promise((res, rej) =>
-      setTimeout(() => (gen === this.gen ? res() : rej(CANCELLED)), ms),
+      setTimeout(async () => {
+        await this.untilRunning(gen);
+        return gen === this.gen ? res() : rej(CANCELLED);
+      }, this.fast ? 0 : ms),
     );
   }
 
-  /** Calls draw(t) for t in 0..1 over ms milliseconds. */
-  async tween(ms, draw, gen) {
-    const t0 = performance.now();
+  /** How much faster than the base speeds the board is written right now. */
+  factor() { return this.rate / this.stretch; }
+
+  /** Calls draw(t) for t in 0..1 over ms milliseconds (at the current speed, unless `raw`). */
+  async tween(ms, draw, gen, raw = false) {
+    if (!raw) ms /= this.factor();
+    if (this.fast) return void draw(1);
+    const t0 = this.now();
     for (;;) {
       await this.sleep(16, gen);
-      const t = Math.min(1, (performance.now() - t0) / ms);
+      if (this.fast) return void draw(1);
+      const t = Math.min(1, (this.now() - t0) / ms);
       draw(t);
       this.follow();
       if (t >= 1) return;
     }
   }
 
+  /** The element at the writing frontier: the caret while typing, else the last thing drawn. */
+  frontier() {
+    return this.caret.isConnected ? this.caret : this.paper.lastElementChild;
+  }
+
+  frontierVisible() {
+    const f = this.frontier();
+    if (!f) return true;
+    const r = f.getBoundingClientRect();
+    const s = this.scroller.getBoundingClientRect();
+    return r.bottom > s.top && r.top < s.bottom;
+  }
+
+  /** Scrolls down slowly, only as far as keeps the line being written in the upper part of the view. */
   follow() {
-    if (this.stick) this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (this.looking) return;
+    // The student moved the view and the scroll event has not been handled yet: leave it to that.
+    if (Math.abs(this.scroller.scrollTop - this.expected) >= 2.5) return;
+    const f = this.frontier();
+    if (!f) return;
+    const r = f.getBoundingClientRect();
+    const s = this.scroller.getBoundingClientRect();
+    const over = r.bottom - (s.bottom - Math.min(150, s.height * 0.25));
+    if (over <= 0) return;
+    this.scroller.scrollTop += Math.min(over, Math.max(2, over * 0.08));
+    this.expected = this.scroller.scrollTop;
+  }
+
+  /** Brings the writing back into view (after the student looked around). */
+  jumpToFrontier() {
+    this.looking = false;
+    const f = this.frontier();
+    if (!f) return;
+    const r = f.getBoundingClientRect();
+    const s = this.scroller.getBoundingClientRect();
+    this.scroller.scrollTo({ top: this.scroller.scrollTop + r.bottom - s.bottom + Math.min(150, s.height * 0.25) + 20, behavior: "smooth" });
   }
 
   /* --- writing --- */
 
-  async type(parent, text, gen, cps = this.cps) {
-    const node = document.createTextNode("");
-    parent.append(node, this.caret);
-    const t0 = performance.now();
+  /** Types `text` into an existing text node, with the caret after it. */
+  async typeInto(node, text, gen, cps = this.cps) {
+    node.after(this.caret);
+    cps *= this.factor();
+    const t0 = this.now();
     for (let n = 0; n < text.length; ) {
+      if (this.fast) break;
       await this.sleep(16, gen);
-      n = Math.min(text.length, Math.floor(((performance.now() - t0) / 1000) * cps));
+      n = Math.min(text.length, Math.floor(((this.now() - t0) / 1000) * cps));
       node.data = text.slice(0, n);
       this.follow();
     }
     node.data = text;
+  }
+
+  async type(parent, text, gen, cps = this.cps) {
+    const node = document.createTextNode("");
+    parent.append(node, this.caret);
+    await this.typeInto(node, text, gen, cps);
   }
 
   math(tex, display) {
@@ -303,6 +428,7 @@ export class Lecture {
   async equation(tex, gen) {
     const box = this.el("div", "b-eq");
     const m = this.math(tex, true);
+    m.style.clipPath = "inset(-30% 100% -30% 0)"; // clipped before it is in the page: no frame of the whole formula
     box.append(m);
     const ms = Math.min(3200, Math.max(700, 400 + tex.length * 22));
     await this.tween(ms, (t) => { m.style.clipPath = `inset(-30% ${100 - 100 * t}% -30% 0)`; }, gen);
@@ -398,4 +524,30 @@ export class Lecture {
       await this.write(cap, b.label, gen, 70);
     }
   }
+}
+
+const WHY = {
+  user: "Paused.",
+};
+
+/** A small "Paused. Resume" chip over `host`, kept in step with the board's pause reasons. */
+export function pauseChip(board, host) {
+  const chip = Object.assign(document.createElement("div"), { className: "wb-chip", hidden: true });
+  chip.setAttribute("role", "status");
+  const text = document.createElement("span");
+  const btn = Object.assign(document.createElement("button"), { type: "button", className: "btn", textContent: "Resume" });
+  chip.append(text, btn);
+  host.append(chip);
+  btn.addEventListener("click", () => {
+    for (const r of [...board.reasons]) board.resume(r);
+  });
+  const prev = board.onPause;
+  board.onPause = (b) => {
+    prev(b);
+    const why = [...b.reasons][0];
+    chip.hidden = !(b.paused && b.active);
+    text.textContent = WHY[why] ?? "Paused.";
+    btn.hidden = why === "away";
+  };
+  return chip;
 }

@@ -124,7 +124,7 @@ test("store saves, lists newest first, gets, and moves the current segment", asy
     const source = { ref: "book:3", material: "book.pdf", chapterTitle: "Quadratics", startPage: 10, endPage: 20 };
     const a = await store.create("course", source, parsePlan(json(good), RANGE));
     await new Promise((r) => setTimeout(r, 5));
-    const b = await store.create("course", source, parsePlan(json(good), RANGE));
+    const b = await store.create("course", { ...source, ref: "book:4" }, parsePlan(json(good), RANGE));
     assert.equal(a.current, "s1");
     assert.notEqual(a.id, b.id);
     assert.deepEqual((await store.list()).map((l) => l.id), [b.id, a.id]);
@@ -187,6 +187,30 @@ test("concurrent segment moves from separate store instances all succeed", async
     );
     assert.deepEqual(results.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason)), []);
     assert.match((await new LectureStore(dir).get(plan.id))!.current, /^s[123]$/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("one lecture per chapter or request: a new one replaces, old duplicates are set aside, not deleted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wb-lec-"));
+  try {
+    const store = new LectureStore(dir);
+    const source = { ref: "book:3", material: "book.pdf", chapterTitle: "Quadratics", startPage: 10, endPage: 20 };
+    const a = await store.create("course", source, parsePlan(json(good), RANGE));
+    await store.saveDelivery(a.id, "s1", [{ kind: "say", text: "hi" }]);
+    await new Promise((r) => setTimeout(r, 5));
+    const b = await store.create("course", source, parsePlan(json(good), RANGE)); // regenerate
+    assert.deepEqual((await store.list()).map((l) => l.id), [b.id]);
+    assert.equal((await store.findByKey("ref:book:3"))?.id, b.id);
+    assert.equal(await store.get(a.id), null);
+
+    const x = await store.createLive("course", "Convexity, please", [{ kind: "title", body: "Convexity" }]);
+    const y = await store.createLive("course", "convexity please!", [{ kind: "title", body: "Convexity 2" }]);
+    const keys = (await store.list()).filter((l) => l.live);
+    assert.deepEqual(keys.map((l) => l.id), [y.id]);
+    assert.notEqual(x.id, y.id);
+    assert.ok((await readdir(join(dir, ".lectures", "replaced"))).length >= 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

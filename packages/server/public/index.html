@@ -10,11 +10,15 @@
 <body>
   <div id="banner" class="banner" hidden role="alert"></div>
   <main class="layout" id="layout">
+    <nav class="rail rail-l" aria-label="Left window">
+      <div class="rail-top"></div>
+      <button class="rail-tab" id="outlineBtn" type="button" aria-pressed="true" title="Show or hide the file tree" disabled>Files</button>
+    </nav>
     <section class="board" id="board" aria-label="Whiteboard">
       <header class="board-bar">
         <button class="btn" id="courseBtn" type="button">Select course</button>
-        <button class="btn" id="outlineBtn" type="button" aria-pressed="true" hidden>Files</button>
         <button class="btn" id="talkBtn" type="button" aria-pressed="false" hidden>Board</button>
+        <button class="btn" id="talkRegen" type="button" hidden title="Write this lecture again with the model; the saved one is replaced">Regenerate</button>
         <select id="materialSelect" class="select" aria-label="Material in this course" hidden></select>
         <span class="course-name" id="courseName"></span>
       </header>
@@ -36,7 +40,34 @@
             </div>
             <button class="btn" id="lecBack" type="button">Back to PDF</button>
           </header>
-          <ol class="segments" id="segments"></ol>
+          <details class="plan" id="plan">
+            <summary>Segments</summary>
+            <ol class="segments" id="segments"></ol>
+          </details>
+          <div class="seg-controls" id="segControls">
+            <button class="btn primary" id="segPlay" type="button">Teach</button>
+            <button class="btn" id="segReplay" type="button" hidden title="Play the saved lecture again from the start">Replay</button>
+            <button class="btn" id="segRegen" type="button" title="Plan and teach this chapter again from scratch; the saved lecture is replaced">Regenerate</button>
+            <button class="btn" id="segRedo" type="button" hidden>Re-teach</button>
+            <button class="btn" id="segNext" type="button" hidden>Next segment</button>
+            <label class="auto"><input type="checkbox" id="autoNext" checked> Continue automatically</label>
+            <label class="auto">Speed <select id="speed" class="select"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+            <span class="seg-status" id="segStatus" role="status"></span>
+          </div>
+          <div class="wb-wrap" id="wbWrap">
+            <div class="wb" id="wb" aria-label="Lecture whiteboard. Tap to write on it.">
+              <div class="wb-paper" id="wbPaper"></div>
+            </div>
+            <div class="wb-editor" id="wbEditor" hidden>
+              <div class="wb-editor-head"><strong>Write on the board</strong> <span>Ask a question or answer in LaTeX: $x^2$, a/b, alpha, -&gt;. They are fixed as you type. Ctrl+Enter adds it.</span></div>
+              <textarea id="wbInput" rows="3" spellcheck="false" autocomplete="off" placeholder="Type a question or an equation…"></textarea>
+              <div class="wb-preview md" id="wbPreview" aria-live="polite"></div>
+              <div class="wb-editor-actions">
+                <button class="btn" id="wbCancel" type="button">Cancel</button>
+                <button class="btn primary" id="wbAdd" type="button" disabled>Add to board</button>
+              </div>
+            </div>
+          </div>
         </section>
         <div class="busy" id="busy" hidden>Splitting chapters…</div>
       </div>
@@ -45,17 +76,35 @@
 
     <div class="splitter" id="splitChat" role="separator" aria-orientation="vertical" aria-label="Resize chat" tabindex="0"></div>
 
-    <aside class="chat" aria-label="Chat">
-      <header class="chat-bar">
-        <strong>Chat</strong>
-        <span class="pill" id="provider">checking…</span>
-      </header>
-      <div class="messages" id="messages" aria-live="polite"></div>
-      <form class="composer" id="form">
-        <textarea id="input" rows="2" placeholder="Ask about the course, or try /lecture chapter 1" disabled></textarea>
-        <button id="send" class="btn primary" type="submit" disabled>Send</button>
-      </form>
+    <aside class="chat" id="side" aria-label="Transcript and chat">
+      <section class="pane" id="trPane" aria-labelledby="trTitle">
+        <header class="pane-bar">
+          <strong id="trTitle">Transcript</strong>
+          <button class="min-btn" id="trClose" type="button" aria-label="Hide the transcript" title="Hide (bring it back from the tab on the right edge)"></button>
+        </header>
+        <div class="transcript" id="transcript" tabindex="0"></div>
+      </section>
+      <div class="splitter h" id="splitSide" role="separator" aria-orientation="horizontal" aria-label="Resize transcript and chat" tabindex="0"></div>
+      <section class="pane" id="chatPane" aria-labelledby="chatTitle">
+        <header class="pane-bar">
+          <strong id="chatTitle">Chat</strong>
+          <span class="pill" id="provider">checking…</span>
+          <button class="min-btn" id="chatClose" type="button" aria-label="Hide the chat" title="Hide (bring it back from the tab on the right edge)"></button>
+        </header>
+        <div class="pane-body" id="chatBody">
+          <div class="messages" id="messages" aria-live="polite"></div>
+          <form class="composer" id="form">
+            <textarea id="input" rows="2" placeholder="Ask about the course, or try /lecture chapter 1" disabled></textarea>
+            <button id="send" class="btn primary" type="submit" disabled>Send</button>
+          </form>
+        </div>
+      </section>
     </aside>
+    <nav class="rail rail-r" aria-label="Right windows">
+      <div class="rail-top"></div>
+      <button class="rail-tab" id="trTab" type="button" aria-pressed="true" title="Show or hide the transcript">Transcript</button>
+      <button class="rail-tab" id="chatTab" type="button" aria-pressed="true" title="Show or hide the chat">Chat</button>
+    </nav>
   </main>
   <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
     <header class="dlg-head">
@@ -81,6 +130,8 @@
         <label class="btn" for="fileInput" id="addBtn">Add PDF</label>
         <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
         <p class="hint" id="dlgMsg" role="status"></p>
+        <h3 id="lecHead">Generated lectures</h3>
+        <ul class="list" id="lecList"></ul>
       </section>
     </div>
   </dialog>
