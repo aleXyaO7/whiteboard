@@ -2,7 +2,8 @@ import { createReadStream } from "node:fs";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,8 @@ import {
   createProvider,
   defaultDataDir,
   hasExplicitRef,
+  LECTURE_FORMAT,
+  LectureParser,
   Library,
   LibraryError,
   routeChapters,
@@ -38,8 +41,13 @@ const REF = /^[\w.-]+:\d+$/;
 const STATIC: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/lecture.js": ["lecture.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
+
+/** KaTeX is served from node_modules; only these exact files, nothing else. */
+const katexDir = join(dirname(createRequire(import.meta.url).resolve("katex/package.json")), "dist");
+const KATEX_FILE = /^\/vendor\/katex\/(katex\.min\.(?:js|css)|fonts\/[\w-]+\.woff2)$/;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -121,6 +129,14 @@ export function createApp(opts: AppOptions = {}): Server {
       return;
     }
 
+    const kx = req.method === "GET" ? KATEX_FILE.exec(path) : null;
+    if (kx) {
+      const type = kx[1]!.endsWith(".js") ? "text/javascript; charset=utf-8" : kx[1]!.endsWith(".css") ? "text/css; charset=utf-8" : "font/woff2";
+      res.writeHead(200, { "content-type": type, "cache-control": "max-age=86400" });
+      createReadStream(join(katexDir, kx[1]!)).on("error", () => res.destroy()).pipe(res);
+      return;
+    }
+
     if (req.method === "GET" && path === "/api/status") {
       try {
         return sendJson(res, 200, { ok: true, provider: (await resolveProvider()).id });
@@ -130,6 +146,7 @@ export function createApp(opts: AppOptions = {}): Server {
     }
 
     if (req.method === "POST" && path === "/api/chat") return chat(req, res);
+    if (req.method === "POST" && path === "/api/lecture") return lecture(req, res);
 
     // /api/courses[/select] and /api/courses/:course/materials[/:material/(select|pdf)]
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
@@ -204,6 +221,91 @@ export function createApp(opts: AppOptions = {}): Server {
     } finally {
       await rm(tmp, { force: true });
     }
+  }
+
+  async function loadSources(course: CourseMeta | null): Promise<ContextSource[]> {
+    const sources: ContextSource[] = [];
+    for (const m of course?.materials ?? []) {
+      const source = await library.source(course!.id, m.id).catch(() => null);
+      if (source) sources.push({ id: m.id, label: m.file, source });
+    }
+    return sources;
+  }
+
+  const tocOf = (sources: ContextSource[]) =>
+    sources
+      .map(({ label, source }) => {
+        const lines = source.index.chapters.map(
+          (c) => `  ${c.number !== undefined ? `ch ${c.number}` : "-"}: ${c.title} (p${c.startPage}-${c.endPage})`,
+        );
+        return `${label}\n${lines.join("\n")}`;
+      })
+      .join("\n");
+
+  const labelOf = (ctx: Awaited<ReturnType<typeof buildContext>> | null, multi: boolean) =>
+    (ctx?.picked ?? [])
+      .map(({ material, chapter: c }) =>
+        `${multi ? `${material} · ` : ""}${c.number !== undefined ? `Ch ${c.number}: ` : ""}${c.title} (p${c.startPage}-${c.endPage})`,
+      )
+      .join("; ");
+
+  /** Streams a lecture as board blocks: {t:"block",block} lines, then {t:"done"}. */
+  async function lecture(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readJson(req);
+    const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 2000) : "";
+    if (!prompt) throw new HttpError(400, "Say what to lecture on, e.g. /lecture chapter 7");
+    let provider: LLMProvider;
+    try {
+      provider = await resolveProvider();
+    } catch (e) {
+      throw new HttpError(503, (e as Error).message);
+    }
+    const course = typeof body.courseId === "string" ? await library.get(body.courseId) : null;
+    if (typeof body.courseId === "string" && !course) throw new HttpError(404, "No such course");
+    const sources = await loadSources(course);
+
+    const ac = new AbortController();
+    res.on("close", () => ac.abort());
+    const asked: Message[] = [{ role: "user", content: prompt }];
+    const routedRefs =
+      sources.length && !hasExplicitRef(prompt) ? ((await routeChapters(provider, sources, asked, ac.signal)) ?? undefined) : undefined;
+    const ctx = sources.length ? await buildContext(sources, prompt, { activeId: course!.activeMaterial, routedRefs, maxChars: 120_000 }) : null;
+
+    let system = "You are a professor giving a lecture at a whiteboard. Your output is drawn on the board block by block, in order, as if you were writing it live.\n\n" + LECTURE_FORMAT + "\n";
+    if (course && ctx?.material) {
+      system += `\nThe course is "${course.name}". Teach from this material (a lecture, not a transcript):\n<course_material>\n${ctx.material}</course_material>\n`;
+    } else if (course && sources.length) {
+      system += `\nThe course is "${course.name}" with these materials:\n${tocOf(sources)}\n`;
+      system += ctx?.refMissing
+        ? "The requested chapter is not in the course's split. Write a one-block lecture: a @title saying so, then a @text listing the available chapters.\n"
+        : "No chapter matched. Lecture from general knowledge and say so in the first @text block.\n";
+    } else {
+      system += "\nThere is no course material. Lecture from general knowledge.\n";
+    }
+
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store",
+      "x-context": encodeURIComponent(labelOf(ctx, sources.length > 1)),
+    });
+    const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
+    const parser = new LectureParser((block) => emit({ t: "block", block }));
+    try {
+      for (const w of ctx?.warnings ?? []) emit({ t: "warning", message: w });
+      for await (const text of provider.stream({
+        messages: [{ role: "system", content: system }, { role: "user", content: `Give a lecture: ${prompt}` }],
+        maxTokens: 12_000,
+        signal: ac.signal,
+      })) {
+        parser.push(text);
+      }
+      parser.end();
+      if (parser.dropped) emit({ t: "warning", message: `${parser.dropped} block(s) could not be drawn and were skipped.` });
+      emit({ t: "done" });
+    } catch (e) {
+      if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
+    }
+    res.end();
   }
 
   async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {

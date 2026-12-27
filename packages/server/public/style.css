@@ -108,3 +108,38 @@ body.dragging iframe { pointer-events: none; }
 #dlgMsg { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 #dlgMsg.err { color: var(--err); }
 @media (max-width: 800px) { .dlg-body { grid-template-columns: 1fr; } }
+
+/* ---------- lecture board ---------- */
+#lectureBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.lecture { align-self: stretch; justify-self: stretch; min-height: 0; overflow-y: auto; }
+.paper { max-width: 860px; margin: 0 auto; padding: 28px 36px 60px; min-height: 100%; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgb(0 0 0 / .12); font-size: 18px; line-height: 1.6; }
+.paper > :first-child { margin-top: 0; }
+.b-title { font-size: 30px; line-height: 1.2; margin: 0 0 18px; padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
+.b-section { font-size: 22px; margin: 30px 0 8px; color: var(--accent); }
+.b-text { margin: 10px 0; }
+.b-eq { margin: 12px 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0; text-align: center; }
+.b-eq .math.display { display: inline-block; }
+.math.pop { animation: pop .25s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(4px); } }
+.b-card { margin: 14px 0; padding: 10px 16px 12px; border-left: 4px solid var(--accent); background: #f3f6fc; border-radius: 0 8px 8px 0; }
+.b-head { font-weight: 700; font-size: 14px; letter-spacing: .03em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; min-height: 1.5em; }
+.b-card.theorem { border-color: #b3261e; background: #fcf1f0; } .b-card.theorem .b-head { color: #b3261e; }
+.b-card.definition { border-color: #1f7a4d; background: #f0f8f4; } .b-card.definition .b-head { color: #1f7a4d; }
+.b-card.intuition { border-color: #b7791f; background: #fdf7ea; } .b-card.intuition .b-head { color: #9a6410; }
+.b-card.proof, .b-card.example { border-color: #8a8778; background: #f7f5ef; } .b-card.proof .b-head, .b-card.example .b-head { color: #6b6a64; }
+.b-card.takeaway { border-color: var(--ink); background: #fffbe0; font-weight: 500; } .b-card.takeaway .b-head { color: var(--ink); }
+.caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 1px; vertical-align: text-bottom; background: var(--ink); animation: blink .8s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.b-graph { margin: 16px auto; max-width: 600px; }
+.b-graph svg { width: 100%; height: auto; display: block; background: #fcfcfa; border: 1px solid var(--line); border-radius: 6px; }
+.b-graph .grid { stroke: #e6e2d6; stroke-width: 1; }
+.b-graph .axis { stroke: #55534b; stroke-width: 1.5; }
+.b-graph .tick { font: 11px system-ui, sans-serif; fill: var(--muted); }
+.b-graph .curve { fill: none; stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+.b-graph .seg { stroke: #55534b; stroke-width: 2; }
+.b-graph .pt { fill: var(--ink); }
+.b-graph .plabel { font: 12px system-ui, sans-serif; fill: var(--ink); }
+.b-graph figcaption { text-align: center; font-size: 15px; color: var(--muted); margin-top: 6px; min-height: 1.5em; }
+.b-legend { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 18px; margin: 8px 0 0; padding: 0; font-size: 14px; }
+.swatch { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--c); margin-right: 6px; vertical-align: middle; }
+.swatch.dash { border-top-style: dashed; }

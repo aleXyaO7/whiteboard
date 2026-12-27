@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Whiteboard</title>
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/katex/katex.min.js"></script>
 </head>
 <body>
   <div id="banner" class="banner" hidden role="alert"></div>
@@ -13,6 +15,7 @@
       <header class="board-bar">
         <button class="btn" id="courseBtn" type="button">Select course</button>
         <button class="btn" id="outlineBtn" type="button" aria-pressed="true" hidden>Files</button>
+        <button class="btn" id="lectureBtn" type="button" aria-pressed="false" hidden>Lecture</button>
         <select id="materialSelect" class="select" aria-label="Material in this course" hidden></select>
         <span class="course-name" id="courseName"></span>
       </header>
@@ -24,6 +27,7 @@
           <p id="emptyTitle">Create a course to begin</p>
           <p class="hint" id="emptyHint">Use Select course</p>
         </div>
+        <div class="lecture" id="lecture" hidden><div class="paper" id="paper" aria-live="off"></div></div>
         <iframe id="pdf" class="pdf" title="Course material" hidden></iframe>
         <div class="busy" id="busy" hidden>Splitting chapters…</div>
       </div>
@@ -39,7 +43,7 @@
       </header>
       <div class="messages" id="messages" aria-live="polite"></div>
       <form class="composer" id="form">
-        <textarea id="input" rows="2" placeholder="Ask about the course…" disabled></textarea>
+        <textarea id="input" rows="2" placeholder="Ask about the course, or try /lecture chapter 1" disabled></textarea>
         <button id="send" class="btn primary" type="submit" disabled>Send</button>
       </form>
     </aside>

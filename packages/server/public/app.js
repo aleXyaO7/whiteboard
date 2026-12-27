@@ -1,15 +1,18 @@
+import { Lecture } from "/lecture.js";
+
 const $ = (id) => document.getElementById(id);
 const el = {
   banner: $("banner"), provider: $("provider"),
   layout: $("layout"), splitTree: $("splitTree"), splitChat: $("splitChat"), courseBtn: $("courseBtn"), outline: $("outline"), outlineBtn: $("outlineBtn"), matSelect: $("materialSelect"), name: $("courseName"),
   surface: $("surface"), empty: $("empty"), emptyTitle: $("emptyTitle"), emptyHint: $("emptyHint"),
-  pdf: $("pdf"), busy: $("busy"),
+  pdf: $("pdf"), busy: $("busy"), lecture: $("lecture"), paper: $("paper"), lectureBtn: $("lectureBtn"),
   messages: $("messages"), form: $("form"), input: $("input"), send: $("send"),
   dlg: $("dlg"), dlgClose: $("dlgClose"), courseList: $("courseList"), matList: $("matList"), matHead: $("matHead"),
   newCourse: $("newCourse"), newName: $("newCourseName"), file: $("fileInput"), addBtn: $("addBtn"), dlgMsg: $("dlgMsg"),
 };
 
-const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null };
+const state = { expanded: new Set(), treeKey: null, outlineOpen: localStorage.getItem("outline") !== "0", ready: false, streaming: false, history: [], contextRefs: [], courses: [], activeId: null, shownPdf: null, hasLecture: false, view: "material" };
+const board = new Lecture(el.paper, el.lecture);
 
 const activeCourse = () => state.courses.find((c) => c.id === state.activeId) ?? null;
 const activeMaterial = () => {
@@ -237,6 +240,16 @@ function renderBoard() {
   el.matSelect.hidden = (c?.materials.length ?? 0) < 2;
   el.name.textContent = m ? `${m.pages} pages · ${m.chapters} sections` : "";
 
+  el.lectureBtn.hidden = !state.hasLecture;
+  el.lectureBtn.setAttribute("aria-pressed", String(state.view === "lecture"));
+  if (state.hasLecture && state.view === "lecture") {
+    el.lecture.hidden = false;
+    el.empty.hidden = true;
+    el.pdf.hidden = true;
+    return;
+  }
+  el.lecture.hidden = true;
+
   const key = m?.hasPdf ? `${c.id}/${m.id}` : null;
   if (key) {
     el.empty.hidden = true;
@@ -417,6 +430,28 @@ for (const t of ["dragenter", "dragover"]) el.surface.addEventListener(t, (e) =>
 for (const t of ["dragleave", "drop"]) el.surface.addEventListener(t, (e) => { e.preventDefault(); el.surface.classList.remove("drag"); });
 el.surface.addEventListener("drop", (e) => upload(e.dataTransfer.files[0]));
 
+el.lectureBtn.addEventListener("click", () => {
+  state.view = state.view === "lecture" ? "material" : "lecture";
+  renderBoard();
+});
+
+/** Reads the NDJSON body of a streaming POST and calls onEvent for each line. */
+async function readEvents(r, onEvent) {
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += value;
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+  }
+}
+
 /* ---------- chat ---------- */
 
 function addMessage(role, text = "") {
@@ -484,12 +519,63 @@ async function sendMessage(text) {
   }
 }
 
+/** /lecture <topic>: the model writes a lecture that the board plays back block by block. */
+async function runLecture(topic) {
+  addMessage("user", `/lecture ${topic}`);
+  const status = addMessage("assistant", "Preparing the lecture…");
+  state.streaming = true;
+  setChatEnabled();
+  let blocks = 0;
+  try {
+    const r = await fetch("/api/lecture", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: topic, courseId: state.activeId }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const ctx = decodeURIComponent(r.headers.get("x-context") || "");
+    status.textContent = ctx ? `Writing the lecture on the board. Using: ${ctx}` : "Writing the lecture on the board.";
+
+    board.start();
+    state.hasLecture = true;
+    state.view = "lecture";
+    renderBoard();
+    await readEvents(r, (evt) => {
+      if (evt.t === "block") { blocks++; board.add(evt.block); }
+      else if (evt.t === "warning") addMessage("assistant error", evt.message);
+      else if (evt.t === "error") throw new Error(evt.message);
+    });
+    if (!blocks) throw new Error("The model returned no lecture content. Try again.");
+  } catch (e) {
+    status.remove();
+    addMessage("assistant error", `Error: ${e.message}`);
+  } finally {
+    board.close();
+    state.streaming = false;
+    setChatEnabled();
+    el.input.focus();
+  }
+}
+
+function command(text) {
+  const m = /^\/(\w+)\s*([\s\S]*)$/.exec(text);
+  const name = m[1].toLowerCase();
+  if (name === "lecture") {
+    if (m[2].trim()) return runLecture(m[2].trim());
+    addMessage("user", text);
+    return addMessage("assistant error", "Say what to lecture on, e.g. /lecture chapter 7 of the textbook");
+  }
+  addMessage("user", text);
+  addMessage("assistant error", `Unknown command /${name}. Available: /lecture <topic>`);
+}
+
 el.form.addEventListener("submit", (e) => {
   e.preventDefault();
   const text = el.input.value.trim();
   if (!text || !state.ready || state.streaming) return;
   el.input.value = "";
-  sendMessage(text);
+  if (/^\/\w/.test(text)) command(text);
+  else sendMessage(text);
 });
 el.input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); el.form.requestSubmit(); }
