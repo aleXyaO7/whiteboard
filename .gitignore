@@ -5,5 +5,5 @@ dist-test/
 .env.*
 !.env.example
 *.log
-test/
+/test/
 sources/

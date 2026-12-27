@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@whiteboard/core": "0.0.1",
-    "katex": "^0.19.1"
+    "katex": "^0.19.1",
+    "markdown-it": "^15.1.0"
   }
 }

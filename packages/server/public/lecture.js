@@ -128,7 +128,8 @@ const LABELS = { definition: "Definition", theorem: "Theorem", proof: "Proof", e
 
 export class Lecture {
   /** @param paper element that receives blocks  @param scroller element that scrolls */
-  constructor(paper, scroller, { cps = 55, onState = () => {} } = {}) {
+  constructor(paper, scroller, { katex = null, cps = 55, onState = () => {} } = {}) {
+    this.katex = katex;
     this.paper = paper;
     this.scroller = scroller;
     this.cps = cps; // characters written per second
@@ -245,8 +246,8 @@ export class Lecture {
   math(tex, display) {
     const span = document.createElement("span");
     span.className = display ? "math display" : "math";
-    if (window.katex) {
-      window.katex.render(tex, span, { displayMode: display, throwOnError: false, strict: "ignore", trust: false, output: "html", maxExpand: 500 });
+    if (this.katex) {
+      this.katex.render(tex, span, { displayMode: display, throwOnError: false, strict: "ignore", trust: false, output: "html", maxExpand: 500 });
     } else {
       span.textContent = tex;
     }

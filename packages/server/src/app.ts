@@ -9,14 +9,24 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   buildContext,
+  capAtPage,
   createProvider,
+  deliverSegment,
+  FAMILIES,
+  generatePlan,
+  SegmentParser,
+  slicePages,
   defaultDataDir,
   hasExplicitRef,
   LECTURE_FORMAT,
   LectureParser,
   Library,
+  LectureError,
+  LectureStore,
   LibraryError,
+  PlanError,
   routeChapters,
+  tutorInstructions,
   type ContextSource,
   type CourseMeta,
   type Env,
@@ -37,17 +47,55 @@ const MAX_UPLOAD = 300 * 1024 * 1024;
 const MAX_JSON = 1024 * 1024;
 const MAX_HISTORY = 20;
 const REF = /^[\w.-]+:\d+$/;
+/** Chapter text sent to the model when planning a lecture. */
+const MAX_PLAN_CHARS = 120_000;
+/** Page text sent to the model when teaching one segment. */
+const MAX_SEGMENT_CHARS = 60_000;
 
 const STATIC: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/lecture.js": ["lecture.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/render.js": ["render.js", "text/javascript; charset=utf-8"],
+  "/lecture.js": ["lecture.js", "text/javascript; charset=utf-8"],
 };
 
-/** KaTeX is served from node_modules; only these exact files, nothing else. */
-const katexDir = join(dirname(createRequire(import.meta.url).resolve("katex/package.json")), "dist");
-const KATEX_FILE = /^\/vendor\/katex\/(katex\.min\.(?:js|css)|fonts\/[\w-]+\.woff2)$/;
+// Browser builds of the rendering libraries, served from node_modules so the page needs no CDN.
+// Only these files, plus KaTeX fonts by exact name pattern, are reachable.
+// Resolved on first use, not at import, so a missing package (no `npm install` after a pull)
+// only breaks math rendering instead of stopping the whole server.
+const require = createRequire(import.meta.url);
+let vendorTable: { files: Record<string, [file: string, type: string]>; fonts: string } | null = null;
+
+function vendorDirs() {
+  if (vendorTable) return vendorTable;
+  try {
+    const katex = dirname(require.resolve("katex"));
+    const markdownIt = dirname(require.resolve("markdown-it"));
+    vendorTable = {
+      files: {
+        "/vendor/katex.mjs": [join(katex, "katex.mjs"), "text/javascript; charset=utf-8"],
+        "/vendor/katex.min.css": [join(katex, "katex.min.css"), "text/css; charset=utf-8"],
+        "/vendor/markdown-it.mjs": [join(markdownIt, "browser", "markdown-it.esm.min.mjs"), "text/javascript; charset=utf-8"],
+      },
+      fonts: join(katex, "fonts"),
+    };
+    return vendorTable;
+  } catch {
+    return null;
+  }
+}
+
+const FONT = /^\/vendor\/fonts\/(KaTeX_[A-Za-z0-9_-]+\.(woff2|woff|ttf))$/;
+
+function vendorFile(path: string): [file: string, type: string] | null {
+  if (!path.startsWith("/vendor/")) return null;
+  const dirs = vendorDirs();
+  if (!dirs) return null;
+  if (Object.hasOwn(dirs.files, path)) return dirs.files[path]!;
+  const m = FONT.exec(path);
+  return m ? [join(dirs.fonts, m[1]!), `font/${m[2]}`] : null;
+}
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -100,14 +148,14 @@ export function createApp(opts: AppOptions = {}): Server {
         };
       }),
     );
-    return { id: c.id, name: c.name, activeMaterial: c.activeMaterial ?? materials[0]?.id ?? null, materials };
+    return { id: c.id, name: c.name, families: c.families, activeMaterial: c.activeMaterial ?? materials[0]?.id ?? null, materials };
   }
 
   async function overview() {
     const courses = await library.list();
     // With nothing chosen yet, open the newest course instead of showing an empty board.
     const active = (await library.activeCourseId()) ?? courses[0]?.id ?? null;
-    return { courses: await Promise.all(courses.map(courseView)), active };
+    return { courses: await Promise.all(courses.map(courseView)), active, families: FAMILIES };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, server: Server): Promise<void> {
@@ -129,11 +177,20 @@ export function createApp(opts: AppOptions = {}): Server {
       return;
     }
 
-    const kx = req.method === "GET" ? KATEX_FILE.exec(path) : null;
-    if (kx) {
-      const type = kx[1]!.endsWith(".js") ? "text/javascript; charset=utf-8" : kx[1]!.endsWith(".css") ? "text/css; charset=utf-8" : "font/woff2";
-      res.writeHead(200, { "content-type": type, "cache-control": "max-age=86400" });
-      createReadStream(join(katexDir, kx[1]!)).on("error", () => res.destroy()).pipe(res);
+    const vendor = req.method === "GET" ? vendorFile(path) : null;
+    if (vendor) {
+      const [file, type] = vendor;
+      const st = await stat(file).catch(() => null);
+      if (!st) throw new HttpError(404, "Not found");
+      // URLs carry no version, so revalidate: a library update must not meet a stale copy.
+      const etag = `"${st.size}-${st.mtimeMs}"`;
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { etag, "cache-control": "no-cache" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": type, "cache-control": "no-cache", etag });
+      createReadStream(file).on("error", () => res.destroy()).pipe(res);
       return;
     }
 
@@ -146,15 +203,18 @@ export function createApp(opts: AppOptions = {}): Server {
     }
 
     if (req.method === "POST" && path === "/api/chat") return chat(req, res);
-    if (req.method === "POST" && path === "/api/lecture") return lecture(req, res);
+    if (req.method === "POST" && path === "/api/lecture") return liveLecture(req, res);
 
-    // /api/courses[/select] and /api/courses/:course/materials[/:material/(select|pdf)]
+    // /api/courses[/select], /api/courses/:course, /api/courses/:course/materials[/:material/(select|pdf)]
+    // and /api/courses/:course/lectures[/:id[/segments/:segment/deliver]]
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
     if (seg[0] === "api" && seg[1] === "courses") {
-      const [, , a, b, c, d] = seg;
+      const [, , a, b, c, d, e, f, ...rest] = seg;
+      if (rest.length) throw new HttpError(404, "Not found");
       if (req.method === "GET" && !a) return sendJson(res, 200, await overview());
       if (req.method === "POST" && !a) {
-        const course = await library.create((await readJson(req)).name);
+        const body = await readJson(req);
+        const course = await library.create(body.name, body.families);
         await library.setActiveCourse(course.id);
         return sendJson(res, 201, { course: await courseView(course) });
       }
@@ -162,6 +222,15 @@ export function createApp(opts: AppOptions = {}): Server {
         const id = String((await readJson(req)).id ?? "");
         await library.setActiveCourse(id);
         return sendJson(res, 200, await overview());
+      }
+      if (req.method === "PATCH" && a && !b) {
+        const course = await library.setFamilies(a, (await readJson(req)).families);
+        return sendJson(res, 200, { course: await courseView(course) });
+      }
+      if (a && b === "lectures") {
+        if (c && d === "segments" && e && f === "deliver" && req.method === "POST") return deliver(res, a, c, e);
+        if (e || f) throw new HttpError(404, "Not found");
+        return lectures(req, res, a, c, d);
       }
       if (a && b === "materials") {
         if (req.method === "POST" && !c) return upload(req, res, a);
@@ -173,6 +242,123 @@ export function createApp(opts: AppOptions = {}): Server {
       }
     }
     throw new HttpError(404, "Not found");
+  }
+
+  /** /api/courses/:course/lectures[/:id]: create (POST), list, get, and move to a segment (PATCH). */
+  async function lectures(req: IncomingMessage, res: ServerResponse, courseId: string, id?: string, extra?: string): Promise<void> {
+    if (extra) throw new HttpError(404, "Not found");
+    const course = await library.get(courseId);
+    if (!course) throw new HttpError(404, "No such course");
+    const store = new LectureStore(library.courseDir(course.id));
+
+    if (!id && req.method === "GET") return sendJson(res, 200, { lectures: await store.list() });
+    if (!id && req.method === "POST") {
+      const ref = (await readJson(req)).ref;
+      if (typeof ref !== "string" || !REF.test(ref)) throw new HttpError(400, "Send a chapter ref like <textbook>:<chapter>");
+      const [materialId, chapterNum] = ref.split(":") as [string, string];
+      const material = course.materials.find((m) => m.id === materialId);
+      const source = material ? await library.source(course.id, material.id) : null;
+      const chapter = source?.index.chapters.find((ch) => ch.id === Number(chapterNum));
+      if (!material || !source || !chapter) throw new HttpError(404, "No such chapter");
+
+      let provider: LLMProvider;
+      try {
+        provider = await resolveProvider();
+      } catch (e) {
+        throw new HttpError(503, (e as Error).message);
+      }
+      const ac = new AbortController();
+      res.on("close", () => ac.abort());
+      const { text } = capAtPage(await source.text(chapter.id), MAX_PLAN_CHARS);
+      let draft;
+      try {
+        draft = await generatePlan(
+          provider,
+          { chapterTitle: chapter.title, startPage: chapter.startPage, endPage: chapter.endPage, material: text },
+          { signal: ac.signal },
+        );
+      } catch (e) {
+        if (ac.signal.aborted) return void res.end(); // the student left; nothing was saved
+        if (e instanceof PlanError) throw new HttpError(502, `The model's lecture plan was not usable: ${e.message}`);
+        throw new HttpError(502, `The model could not plan the lecture: ${(e as Error).message}`);
+      }
+      const lecture = await store.create(
+        course.id,
+        { ref, material: material.file, chapterTitle: chapter.title, startPage: chapter.startPage, endPage: chapter.endPage },
+        draft,
+      );
+      return sendJson(res, 201, { lecture });
+    }
+    if (id && req.method === "GET") {
+      const lecture = await store.get(id);
+      if (!lecture) throw new HttpError(404, "No such lecture");
+      return sendJson(res, 200, { lecture });
+    }
+    if (id && req.method === "PATCH") {
+      const current = (await readJson(req)).current;
+      if (typeof current !== "string") throw new HttpError(400, "Send the segment id as current");
+      return sendJson(res, 200, { lecture: await store.setCurrent(id, current) });
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  /**
+   * POST /api/courses/:course/lectures/:id/segments/:segment/deliver: teaches one segment.
+   * Streams NDJSON block events (`start`, `delta`, `end`), then `done` once the teaching is
+   * saved, or `error`. A stream the student aborts saves nothing.
+   */
+  async function deliver(res: ServerResponse, courseId: string, lectureId: string, segmentId: string): Promise<void> {
+    const course = await library.get(courseId);
+    if (!course) throw new HttpError(404, "No such course");
+    const store = new LectureStore(library.courseDir(course.id));
+    const lecture = await store.get(lectureId);
+    if (!lecture) throw new HttpError(404, "No such lecture");
+    const index = lecture.segments.findIndex((s) => s.id === segmentId);
+    if (index < 0) throw new HttpError(404, "No such segment");
+    const segment = lecture.segments[index]!;
+    const [materialId, chapterNum] = lecture.source.ref.split(":") as [string, string];
+    const source = course.materials.some((m) => m.id === materialId) ? await library.source(course.id, materialId).catch(() => null) : null;
+    if (!source || !source.index.chapters.some((ch) => ch.id === Number(chapterNum))) {
+      throw new HttpError(409, "This lecture's textbook is no longer in the course");
+    }
+
+    let provider: LLMProvider;
+    try {
+      provider = await resolveProvider();
+    } catch (e) {
+      throw new HttpError(503, (e as Error).message);
+    }
+    const ac = new AbortController();
+    res.on("close", () => ac.abort());
+    const pages = slicePages(await source.text(Number(chapterNum)), segment.pages.start, segment.pages.end);
+    const material = capAtPage(pages, MAX_SEGMENT_CHARS).text;
+
+    res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+    const emit = (o: unknown) => res.writable && res.write(JSON.stringify(o) + "\n");
+    const parser = new SegmentParser();
+    try {
+      for await (const evt of deliverSegment(
+        provider,
+        {
+          lectureTitle: lecture.title,
+          chapterTitle: lecture.source.chapterTitle,
+          segments: lecture.segments,
+          index,
+          material,
+          families: course.families,
+        },
+        { signal: ac.signal, parser },
+      )) {
+        emit(evt);
+      }
+      if (ac.signal.aborted) return void res.end();
+      if (!parser.blocks.length) throw new Error("The model wrote nothing to teach");
+      const saved = await store.saveDelivery(lecture.id, segment.id, parser.blocks);
+      emit({ t: "done", delivery: saved.delivered![segment.id] });
+    } catch (e) {
+      if (!ac.signal.aborted) emit({ t: "error", message: (e as Error).message });
+    }
+    res.end();
   }
 
   async function servePdf(res: ServerResponse, courseId: string, materialId: string): Promise<void> {
@@ -249,8 +435,8 @@ export function createApp(opts: AppOptions = {}): Server {
       )
       .join("; ");
 
-  /** Streams a lecture as board blocks: {t:"block",block} lines, then {t:"done"}. */
-  async function lecture(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  /** /api/lecture (the /lecture chat command): streams a lecture as board blocks: {t:"block",block} lines, then {t:"done"}. */
+  async function liveLecture(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readJson(req);
     const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 2000) : "";
     if (!prompt) throw new HttpError(400, "Say what to lecture on, e.g. /lecture chapter 7");
@@ -344,7 +530,11 @@ export function createApp(opts: AppOptions = {}): Server {
         : undefined;
     const ctx = course && sources.length ? await buildContext(sources, last.content, { activeId: course.activeMaterial, fallbackRefs, routedRefs }) : null;
 
-    let system = "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n";
+    let system =
+      "You are the teaching assistant beside a lecture whiteboard. Be clear and concise.\n" +
+      "Format replies in Markdown. Write all math in LaTeX: $...$ inline, $$...$$ on its own line for displayed equations. " +
+      "Show working step by step, one displayed equation per step. Never put math in code blocks.\n\n" +
+      tutorInstructions();
     if (course && ctx) {
       const toc = sources
         .map(({ label, source }) => {
@@ -396,7 +586,7 @@ export function createApp(opts: AppOptions = {}): Server {
 
   const server: Server = createServer((req, res) => {
     handle(req, res, server).catch((e) => {
-      const known = e instanceof HttpError || e instanceof LibraryError;
+      const known = e instanceof HttpError || e instanceof LibraryError || e instanceof LectureError;
       if (!known) console.error(e);
       if (res.headersSent) return void res.end();
       sendJson(res, known ? (e as HttpError).status : 500, { error: known ? (e as Error).message : "Internal error" });

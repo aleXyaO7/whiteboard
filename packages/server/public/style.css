@@ -73,6 +73,18 @@ body.dragging iframe { pointer-events: none; }
 .msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
 .msg.assistant { align-self: flex-start; background: #efebdf; }
 .msg.error { background: #fbe9e7; color: var(--err); }
+/* Rendered Markdown + LaTeX replies: Markdown makes the paragraphs, so no pre-wrap. */
+.msg.md { white-space: normal; }
+.msg.md > :first-child { margin-top: 0; }
+.msg.md > :last-child { margin-bottom: 0; }
+.msg.md p, .msg.md ul, .msg.md ol, .msg.md pre { margin: 0 0 .6em; }
+.msg.md ul, .msg.md ol { padding-left: 1.3em; }
+.msg.md code { font: 13px/1.4 ui-monospace, Consolas, monospace; background: rgb(0 0 0 / .06); padding: 1px 4px; border-radius: 4px; }
+.msg.md pre { overflow-x: auto; background: rgb(0 0 0 / .06); padding: 8px 10px; border-radius: 6px; }
+.msg.md pre code { background: none; padding: 0; }
+.msg.md .katex { font-size: 1.1em; }
+.msg.md .katex-display { margin: .5em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.msg.md .katex-error { color: var(--err); }
 .ctx { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; resize: none; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
@@ -109,9 +121,60 @@ body.dragging iframe { pointer-events: none; }
 #dlgMsg.err { color: var(--err); }
 @media (max-width: 800px) { .dlg-body { grid-template-columns: 1fr; } }
 
-/* ---------- lecture board ---------- */
-#lectureBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
-.lecture { align-self: stretch; justify-self: stretch; min-height: 0; overflow-y: auto; }
+/* Lecture: "Lecture" buttons on chapter rows, saved lectures in the tree, and the plan on the board. */
+.outline ol > li { grid-template-columns: 1.8em minmax(0, 1fr) auto auto; }
+.lec-btn { font: inherit; font-size: 11px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--accent); cursor: pointer; }
+/* Hidden until hover only where hover exists; on touch screens it stays visible. */
+@media (hover: hover) {
+  .lec-btn { opacity: 0; }
+  .outline ol > li:hover .lec-btn, .lec-btn:focus-visible { opacity: 1; }
+}
+.lec-btn:hover { border-color: var(--accent); }
+.tree-lectures { list-style: none; margin: 0; padding: 0 0 0 10px; }
+.tree-lecture { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: baseline; width: 100%; text-align: left; font: inherit; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--ink); cursor: pointer; }
+.tree-lecture .t { overflow-wrap: anywhere; }
+.tree-lecture:hover { background: #efebdf; }
+.tree-lecture[aria-current="true"] { background: #e8effa; font-weight: 600; }
+.tree-lecture .pg { color: var(--muted); font-size: 12px; }
+.lecture { position: absolute; inset: 0; overflow-y: auto; padding: 20px 24px; }
+.lecture-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; max-width: 760px; margin: 0 auto 14px; }
+.lecture-head h2 { margin: 0; font-size: 20px; }
+.lecture-src { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.segments { list-style: none; margin: 0 auto; padding: 0; max-width: 760px; display: flex; flex-direction: column; gap: 8px; }
+.segment { display: grid; grid-template-columns: 2em minmax(0, 1fr); gap: 10px; width: 100%; text-align: left; font: inherit; color: var(--ink); padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; }
+.segment:hover { border-color: var(--accent); }
+.segment[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: #f3f6fc; }
+.seg-num { font-weight: 600; color: var(--accent); text-align: right; }
+.seg-head { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+.seg-head .pg { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.seg-goal { margin-top: 2px; }
+.seg-board { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgb(0 0 0 / .04); font-size: 14px; }
+.lecture .md p, .lecture .md ul { margin: 0 0 .3em; }
+.lecture .md > :last-child { margin-bottom: 0; }
+.lecture .md ul { padding-left: 1.2em; }
+.lecture .md .katex-display { margin: .3em 0; overflow-x: auto; overflow-y: hidden; }
+
+/* Teaching a segment: board cards and narration in the order the model wrote them. */
+.seg-live { margin: 6px 0 4px 2.6em; display: flex; flex-direction: column; gap: 10px; }
+.seg-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg-status { color: var(--muted); font-size: 13px; }
+.seg-status.err { color: var(--err); }
+.seg-blocks { display: flex; flex-direction: column; gap: 10px; }
+.blk-say { font-size: 15.5px; line-height: 1.6; }
+.blk-board { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: inset 3px 0 0 #8a8574; }
+.blk-check { padding: 10px 14px; border: 1px solid var(--accent); border-radius: 8px; background: #eef3fb; }
+.blk-check::before { content: "Check-in"; display: block; font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
+.blk-writing { color: var(--muted); font-style: italic; }
+@media (prefers-reduced-motion: no-preference) { .blk-new { animation: blk-in .3s ease-out; } }
+@keyframes blk-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+.families { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.families legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
+.families label { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 2px 0; cursor: pointer; }
+
+/* ---------- /lecture board: blocks written one after another ---------- */
+#talkBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.talk { align-self: stretch; justify-self: stretch; min-height: 0; overflow-y: auto; }
 .paper { max-width: 860px; margin: 0 auto; padding: 28px 36px 60px; min-height: 100%; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgb(0 0 0 / .12); font-size: 18px; line-height: 1.6; }
 .paper > :first-child { margin-top: 0; }
 .b-title { font-size: 30px; line-height: 1.2; margin: 0 0 18px; padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
