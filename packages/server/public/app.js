@@ -494,6 +494,7 @@ const wb = new Whiteboard(el.wbPaper, el.wb, {
   onWritten: (block) => state.teach?.written.push(block),
   onTap: () => openEditor(),
   onState: () => { paintControls(); maybeFinished(); },
+  onPause: () => paintControls(), // the chip's Resume changes the pause state too
 });
 pauseChip(wb, el.wbWrap);
 
@@ -573,7 +574,6 @@ el.segPlay.addEventListener("click", () => {
   const t = state.teach;
   if (t?.status === "streaming" || wb.busy) {
     wb.reasons.has("user") ? wb.resume("user") : wb.pause("user");
-    paintControls();
   } else {
     deliver(state.lecture.current);
   }
