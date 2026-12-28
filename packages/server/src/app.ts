@@ -30,6 +30,7 @@ import {
   LibraryError,
   PlanError,
   routeChapters,
+  styleInstructions,
   tutorInstructions,
   type ContextSource,
   type CourseMeta,
@@ -527,7 +528,7 @@ export function createApp(opts: AppOptions = {}): Server {
       sources.length && !hasExplicitRef(prompt) ? ((await routeChapters(provider, sources, asked, ac.signal)) ?? undefined) : undefined;
     const ctx = sources.length ? await buildContext(sources, prompt, { activeId: course!.activeMaterial, routedRefs, maxChars: 120_000 }) : null;
 
-    let system = "You are a professor giving a lecture at a whiteboard. Your output is drawn on the board block by block, in order, as if you were writing it live.\n\n" + LECTURE_FORMAT + "\n";
+    let system = "You are a professor giving a lecture at a whiteboard. Your output is drawn on the board block by block, in order, as if you were writing it live.\n\n" + LECTURE_FORMAT + "\n\n" + styleInstructions(course?.families);
     if (course && ctx?.material) {
       system += `\nThe course is "${course.name}". Teach from this material (a lecture, not a transcript):\n<course_material>\n${ctx.material}</course_material>\n`;
     } else if (course && sources.length) {

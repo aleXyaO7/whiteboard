@@ -14,7 +14,8 @@ export default {
         const system = req.messages.find((m) => m.role === "system")?.content ?? "";
         // The /lecture board command: writes @blocks, one broken graph among them.
         if (/Give a lecture:/.test(req.messages.at(-1)?.content ?? "")) {
-          yield "@title Convex functions\n@section Definition\n@text A function $f$ is convex if $f(\\theta x+(1-\\theta)y)\\le\\theta f(x)+(1-\\theta)f(y)$.\n```\n@equa";
+          const rules = /Teach the way an excellent lecturer/.test(system) ? (/quantifiers/.test(system) ? "Core and proof rules. " : "Core rules. ") : "";
+          yield `@title Convex functions\n@section Definition\n@text ${rules}` + "A function $f$ is convex if $f(\\theta x+(1-\\theta)y)\\le\\theta f(x)+(1-\\theta)f(y)$.\n```\n@equa";
           yield "tion\n$$f(y) \\ge f(x) + \\nabla f(x)^T (y-x)$$\n@theorem Jensen\nFor convex $f$, $f(\\mathbb{E}X)\\le\\mathbb{E}f(X)$.\n@intuition The chord lies above the graph.\n";
           yield '@graph Tangent below the curve\n{"xmin":-2,"xmax":3,"curves":[{"f":"x^2","label":"f(x)=x^2"},{"f":"2*x-1","label":"tangent","dash":true}],"points":[{"x":1,"y":1,"label":"(1,1)"}],"segments":[{"x1":-1,"y1":1,"x2":2,"y2":4}]}\n@graph broken\n{not json}\n@takeaway Tangents underestimate.';
           return;

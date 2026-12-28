@@ -56,6 +56,14 @@ test("streams parsed blocks, skips the broken graph, and warns", async () => {
   assert.equal(lines.at(-1).t, "done");
 });
 
+test("the teaching rules, with the course's subject families, reach the /lecture prompt", async () => {
+  const course = join(dataDir, "courses", "analysis");
+  await mkdir(course, { recursive: true });
+  await writeFile(join(course, "course.json"), JSON.stringify({ name: "Analysis", families: ["proof-maths"] }));
+  assert.match((await lecture({ prompt: "limits", courseId: "analysis" })).blocks[2].body, /^Core and proof rules\./);
+  assert.match((await lecture({ prompt: "limits" })).blocks[2].body, /^Core rules\./);
+});
+
 test("validates input", async () => {
   assert.equal((await lecture({ prompt: "  " })).r.status, 400);
   assert.equal((await lecture({ prompt: "x", courseId: "nope" })).r.status, 404);
