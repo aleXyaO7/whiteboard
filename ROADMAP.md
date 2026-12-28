@@ -16,13 +16,28 @@ Working:
 - **Library** (`packages/core/src/library.ts`): courses with several textbooks each, stored under `sources/courses/<course>/<textbook>/`.
 - **Retrieval**: explicit "chapter 3" / "part II" by number; otherwise the LLM routes from the table of contents (up to 2 chapters), with BM25 keyword search as the fallback. Follow-ups reuse the previous chapters.
 - **Providers** (`packages/core/src/llm`): Anthropic, OpenAI-compatible, a `claude -p` CLI bridge, and plugins. Streaming everywhere.
-- **Server + UI** (`packages/server`): course/material management, PDF viewer on the left, streaming chat on the right. Loopback only.
+- **Server + UI** (`packages/server`): course/material management, PDF viewer or lecture board in the middle, transcript and streaming chat on the right. Loopback only.
 - **CLI** (`packages/cli`): `check`, `courses`, `ingest`, `chapters`, `ask`.
 - **Rendering**: chat and lecture text render as Markdown with KaTeX.
-- **Lectures** (`packages/core/src/lecture`): a planned lecture per chapter (segments with goals, pages and board points), taught one segment at a time as board cards, narration and a closing check-in question. Taught segments are saved and replay without a model call.
+- **Lectures** (`packages/core/src/lecture`): a planned lecture per chapter (segments with goals, pages and board points), taught one segment at a time. The board writes itself in step with a silent transcript, draws graphs (`::plot`), and closes with a check-in question. Taught segments are saved and replay without a model call.
+- **Interruptions**: the student writes a question or answer on the board; the model responds, then carries on with the segment. Later segments see those notes.
+- **`/lecture <topic>`** (`packages/core/src/lecture/blocks.ts`): a chat command that writes one whole lecture on its own board, with its own block format. No segments, check-ins or interruptions.
 - **Teaching style** (`packages/core/src/teaching/style.ts`): core teaching rules plus rules per subject family, chosen per course. Sources and reasoning in `docs/teaching-habits.md`.
 
-Not there yet: the student cannot interrupt a segment or answer its check-in, the plan does not adapt, and the board holds text and equations only (no graphs or diagrams).
+Not there yet: the plan does not adapt to the student, chat cannot see the open lecture, there is no voice, and the board has no diagrams.
+
+## Next
+
+Suggested order; the numbers in brackets are the items under TBD.
+
+1. **Faster start** (2): opening a chapter for the first time shows nothing until the whole plan is written. Measure where the time goes, fix the biggest part, and show real progress.
+2. **Chat sees the lecture** (5): send the current segment and what is on the board with each chat message.
+3. **Adapt the plan** (6): the core of the goal. Needs a short design first.
+4. **Track understanding** (6): builds on adapting the plan.
+5. **Voice** (3): start with the WebGPU test.
+6. **Later**: page links and diagrams (4), OCR (7).
+
+To decide: whether to merge `/lecture` with planned lectures. While they stay separate, adapting and tracking only work for planned chapters.
 
 ## TBD
 
@@ -31,30 +46,36 @@ Not there yet: the student cannot interrupt a segment or answer its check-in, th
 - Tell the model in the system prompt to write all math in LaTeX and show its working.
 - Handle partial LaTeX while a reply is still streaming (render on block boundaries or re-render safely).
 
-### 2. Lecture plan (done)
+### 2. Lecture plan (done, except a faster start)
 - From the chosen chapter(s), generate a structured lecture plan: ordered segments, each with a goal, the source pages it covers, and what goes on the board.
 - Store the plan per session so it can be shown, resumed and edited.
 - Show progress through the plan in the UI.
+- Left: planning sends up to 120,000 characters of the chapter in one call and shows nothing until it returns.
 
-### 3. Lecture delivery (done, except text-to-speech)
+### 3. Lecture delivery (done, except a voice)
 - A lecture loop that streams one segment at a time, rather than one chat reply per question.
 - A structured output format that separates **board content** (equations, derivations, diagrams, key points) from **narration**.
 - Pace control: play, pause, next segment.
-- Optional later: text-to-speech for narration.
+- Later: a voice for the transcript. Tried outside the repo on 2026-12-27, then paused:
+  - Kokoro (`kokoro-js`, free, runs locally) with Speech Rule Engine (`speech-rule-engine`, ClearSpeak rules) turning KaTeX's MathML into words. The two work together, and most formulas read well.
+  - Too slow live on a laptop processor (Core Ultra 7 258V, compressed `q8` model): 171 s of speech took 290 s to make, and the first sentence took about 15 s.
+  - Next test: Kokoro in the browser with WebGPU and the full `fp32` model (326 MB). If it is not comfortably faster than real time, use a paid voice, or make the audio in advance and save it with the lecture.
+  - Wording to fix: intervals are read as "open paren a comma b close paren" (and must not be confused with points), fragments such as "is $\ge 0$" double the "is", and fractions are long-winded.
+  - In the app: use the real audio length in place of `narrationMs` (estimates were up to about twice too short), and make pause, speed, stop and interruptions control the audio. Add mute, and carry on silently if the voice fails.
 
-### 4. The board
-- Replace or sit beside the PDF iframe with a writing surface the agent fills as it lectures (rendered LaTeX blocks, steps appearing in order, highlights).
-- Keep the source PDF reachable, and link board items back to their `[p N]` pages.
-- Graphs and diagrams where a picture changes what the student understands (behaviour over a range, geometry, contrasts, structure, magnitudes): a `::plot` block with a small JSON spec drawn by a plotting library, and later a `::diagram` block (for example Mermaid). The planner marks which board points need one.
+### 4. The board (writing and graphs done)
+- A writing surface the agent fills as it lectures (rendered LaTeX blocks, steps appearing in order), with the source PDF one click away.
+- Left: link board items back to their `[p N]` pages.
+- Graphs and diagrams where a picture changes what the student understands (behaviour over a range, geometry, contrasts, structure, magnitudes): the `::plot` block is done. Left: a `::diagram` block (for example Mermaid), and having the planner mark which board points need a picture.
 
-### 5. Interruptions
-- The student can interrupt mid-segment. The current stream is aborted (the server already aborts on client disconnect via `AbortController`), the question is answered with the lecture so far as context, then the lecture resumes.
-- A lecture state machine: lecturing, paused, answering, resuming.
+### 5. Interruptions (done, except chat)
+- The student can write on the board mid-segment. The current stream is aborted, the note is answered with the segment so far as context, then the lecture resumes.
+- Left: chat does not see the open lecture or its check-in question, so the student has to paste them.
 
 ### 6. Adapting the lecture
 - After an interruption, let the model revise the remaining plan: insert an extra example or a prerequisite recap, re-explain differently, or skip segments the student already understands.
 - Keep the revised plan visible so the student sees what changed.
-- Track what the student has shown they can do: save check-in answers, keep a level per idea, re-ask weak ideas in later segments, and end a chapter with a mixed review (modelled on Jane Street's `socratic-tutor` skill; see `docs/teaching-style-sources.md`).
+- Track what the student has shown they can do: check-in answers are already saved with their segment; use them to keep a level per idea, re-ask weak ideas in later segments, and end a chapter with a mixed review (modelled on Jane Street's `socratic-tutor` skill; see `docs/teaching-style-sources.md`).
 
 ### 7. Housekeeping
 - OCR for scanned PDFs.
