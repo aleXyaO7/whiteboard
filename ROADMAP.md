@@ -34,8 +34,9 @@ Suggested order; the numbers in brackets are the items under TBD.
 2. **Chat sees the lecture** (5): send the current segment and what is on the board with each chat message.
 3. **Adapt the plan** (6): the core of the goal. Needs a short design first.
 4. **Track understanding** (6): builds on adapting the plan.
-5. **Voice** (3): start with the WebGPU test.
-6. **Later**: page links and diagrams (4), OCR (7).
+5. **Later**: page links and diagrams (4), OCR (7).
+
+On hold: a voice (3). Making speech on the student's own computer takes too much processing power.
 
 To decide: whether to merge `/lecture` with planned lectures. While they stay separate, adapting and tracking only work for planned chapters.
 
@@ -56,10 +57,11 @@ To decide: whether to merge `/lecture` with planned lectures. While they stay se
 - A lecture loop that streams one segment at a time, rather than one chat reply per question.
 - A structured output format that separates **board content** (equations, derivations, diagrams, key points) from **narration**.
 - Pace control: play, pause, next segment.
-- Later: a voice for the transcript. Tried outside the repo on 2026-12-27, then paused:
+- On hold: a voice for the transcript. Tried outside the repo on 2026-12-27 and 2026-12-28, then set aside because it needs too much processing power:
   - Kokoro (`kokoro-js`, free, runs locally) with Speech Rule Engine (`speech-rule-engine`, ClearSpeak rules) turning KaTeX's MathML into words. The two work together, and most formulas read well.
   - Too slow live on a laptop processor (Core Ultra 7 258V, compressed `q8` model): 171 s of speech took 290 s to make, and the first sentence took about 15 s.
-  - Next test: Kokoro in the browser with WebGPU and the full `fp32` model (326 MB). If it is not comfortably faster than real time, use a paid voice, or make the audio in advance and save it with the lecture.
+  - Still too slow on the same laptop's graphics chip (Intel Arc 140V, WebGPU in the browser, full `fp32` model, 326 MB): the same speech took 248 s, and the first sentence took 19 s after a 16 s load. A game was using about a quarter of the chip, so the real figure may be better.
+  - If picked up again: use a paid voice, or make the audio in advance and save it with the lecture. The browser's built-in voices are light but sound robotic.
   - Wording to fix: intervals are read as "open paren a comma b close paren" (and must not be confused with points), fragments such as "is $\ge 0$" double the "is", and fractions are long-winded.
   - In the app: use the real audio length in place of `narrationMs` (estimates were up to about twice too short), and make pause, speed, stop and interruptions control the audio. Add mute, and carry on silently if the voice fails.
 
